@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -197,7 +198,7 @@ class MultipartTests(unittest.TestCase):
                         sys.modules, {"qcloud_cos": types.SimpleNamespace(
                             CosServiceError=ServiceError, CosClientError=TimeoutError
                         )}
-                    ), patch("cos_mirror.PART_SIZE", 4), patch("cos_mirror.time.sleep"):
+                    ), patch("cos_mirror.PART_SIZE", 4), patch("cos_mirror.PART_WORKERS", 1), patch("cos_mirror.time.sleep"):
                 path = Path(temp) / "installer.dmg"
                 path.write_bytes(b"abcdefgh")
                 store = CosStore.__new__(CosStore)
@@ -248,7 +249,7 @@ class MultipartTests(unittest.TestCase):
             store.bucket = "test-bucket"
             store.client = Client()
             store.put_immutable_file("pathmux/releases/v3.2.0/installer.dmg", path, 12, sha256(path.read_bytes()))
-            self.assertEqual(store.client.calls, [(1, b"abcd"), (1, b"abcd"), (2, b"efgh"), (3, b"ijkl")])
+            self.assertCountEqual(store.client.calls, [(1, b"abcd"), (1, b"abcd"), (2, b"efgh"), (3, b"ijkl")])
             self.assertEqual([part["PartNumber"] for part in store.client.completed], [1, 2, 3])
 
     def test_large_file_parts_are_ordered_and_completed(self):
@@ -287,6 +288,118 @@ class MultipartTests(unittest.TestCase):
             self.assertEqual(b"".join(store.client.parts[n] for n in (1, 2, 3)), path.read_bytes())
             self.assertEqual([part["PartNumber"] for part in store.client.completed], [1, 2, 3])
             self.assertEqual(store.client.metadata["x-cos-meta-sha256"], sha256(path.read_bytes()))
+
+    def test_parallel_parts_are_bounded_and_merged_in_order(self):
+        class Missing(Exception):
+            def get_status_code(self):
+                return 404
+
+        class Client:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.barrier = threading.Barrier(4)
+                self.second_finished = threading.Event()
+                self.active = 0
+                self.peak = 0
+                self.parts = {}
+                self.finished = []
+                self.completed = None
+
+            def head_object(self, **kwargs):
+                raise Missing()
+
+            def create_multipart_upload(self, **kwargs):
+                return {"UploadId": "parallel-upload"}
+
+            def upload_part(self, **kwargs):
+                number = kwargs["PartNumber"]
+                with self.lock:
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                    self.parts[number] = kwargs["Body"]
+                try:
+                    if number <= 4:
+                        self.barrier.wait(timeout=5)
+                    if number == 1 and not self.second_finished.wait(timeout=5):
+                        raise RuntimeError("second part did not finish")
+                    with self.lock:
+                        self.finished.append(number)
+                    if number == 2:
+                        self.second_finished.set()
+                    return {"ETag": str(number)}
+                finally:
+                    with self.lock:
+                        self.active -= 1
+
+            def complete_multipart_upload(self, **kwargs):
+                self.completed = kwargs["MultipartUpload"]["Part"]
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(
+            sys.modules, {"qcloud_cos": types.SimpleNamespace(CosServiceError=Missing, CosClientError=TimeoutError)}
+        ), patch("cos_mirror.PART_SIZE", 4):
+            path = Path(temp) / "installer.dmg"
+            path.write_bytes(bytes(range(40)))
+            store = CosStore.__new__(CosStore)
+            store.bucket = "test-bucket"
+            store.client = Client()
+            store.put_immutable_file("pathmux/releases/v3.2.0/installer.dmg", path, 40, sha256(path.read_bytes()))
+            self.assertEqual(store.client.peak, 4)
+            self.assertLess(store.client.finished.index(2), store.client.finished.index(1))
+            self.assertEqual([part["PartNumber"] for part in store.client.completed], list(range(1, 11)))
+            self.assertEqual(b"".join(store.client.parts[n] for n in range(1, 11)), path.read_bytes())
+
+    def test_parallel_failure_joins_inflight_requests_before_aborting(self):
+        class Missing(Exception):
+            def get_status_code(self):
+                return 404
+
+        class Client:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.active = 0
+                self.calls = []
+                self.aborted = False
+                self.completed = False
+
+            def head_object(self, **kwargs):
+                raise Missing()
+
+            def create_multipart_upload(self, **kwargs):
+                return {"UploadId": "parallel-upload"}
+
+            def upload_part(self, **kwargs):
+                with self.lock:
+                    self.active += 1
+                    self.calls.append(kwargs["PartNumber"])
+                try:
+                    if kwargs["PartNumber"] == 1:
+                        raise RuntimeError("part failed")
+                    return {"ETag": str(kwargs["PartNumber"])}
+                finally:
+                    with self.lock:
+                        self.active -= 1
+
+            def abort_multipart_upload(self, **kwargs):
+                if self.active:
+                    raise AssertionError("abort raced with in-flight requests")
+                self.aborted = True
+
+            def complete_multipart_upload(self, **kwargs):
+                self.completed = True
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(
+            sys.modules, {"qcloud_cos": types.SimpleNamespace(CosServiceError=Missing, CosClientError=TimeoutError)}
+        ), patch("cos_mirror.PART_SIZE", 4):
+            path = Path(temp) / "installer.dmg"
+            path.write_bytes(bytes(range(40)))
+            store = CosStore.__new__(CosStore)
+            store.bucket = "test-bucket"
+            store.client = Client()
+            with self.assertRaisesRegex(RuntimeError, "part failed"):
+                store.put_immutable_file("pathmux/releases/v3.2.0/installer.dmg", path, 40, sha256(path.read_bytes()))
+            self.assertTrue(store.client.aborted)
+            self.assertFalse(store.client.completed)
+            self.assertTrue(all(number <= 4 for number in store.client.calls))
 
     def test_failed_part_aborts_incomplete_upload(self):
         class Missing(Exception):

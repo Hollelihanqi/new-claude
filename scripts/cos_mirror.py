@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -25,6 +26,7 @@ IMMUTABLE = "public, max-age=31536000, immutable"
 # COS rejects any non-final part below 1 MiB (EntityTooSmall), so this is the
 # smallest safe part size; resilience comes from the longer socket timeout.
 PART_SIZE = 1024 * 1024
+PART_WORKERS = 4
 PART_ATTEMPTS = 5
 TAG_PATTERN = re.compile(r"v(\d+)\.(\d+)\.(\d+)$")
 
@@ -176,17 +178,32 @@ class CosStore:
         try:
             parts = []
             total_parts = (size + PART_SIZE - 1) // PART_SIZE
-            with path.open("rb") as source:
+            # Bound both active requests and buffered chunks. The pinned SDK
+            # also shares its client across multipart worker threads.
+            with ThreadPoolExecutor(max_workers=PART_WORKERS) as pool, path.open("rb") as source:
+                pending = {}
                 part_number = 0
-                while chunk := source.read(PART_SIZE):
-                    part_number += 1
-                    result = self.upload_part_with_retry(
-                        Bucket=self.bucket, Key=key,
-                        Body=chunk, PartNumber=part_number, UploadId=upload_id,
-                        EnableMD5=True,
-                    )
-                    parts.append({"PartNumber": part_number, "ETag": result["ETag"]})
-                    print(f"Uploaded {key} part {part_number}/{total_parts}", flush=True)
+                while part_number < total_parts or pending:
+                    while part_number < total_parts and len(pending) < PART_WORKERS:
+                        chunk = source.read(PART_SIZE)
+                        if not chunk:
+                            raise ValueError(f"Release asset was truncated during upload: {key}")
+                        part_number += 1
+                        future = pool.submit(
+                            self.upload_part_with_retry,
+                            Bucket=self.bucket, Key=key,
+                            Body=chunk, PartNumber=part_number, UploadId=upload_id,
+                            EnableMD5=True,
+                        )
+                        pending[future] = part_number
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    # Observe every finished result before queuing more parts.
+                    # On failure the pool joins in-flight requests before abort.
+                    for future in done:
+                        number = pending.pop(future)
+                        result = future.result()
+                        parts.append({"PartNumber": number, "ETag": result["ETag"]})
+                        print(f"Uploaded {key} part {number}/{total_parts}", flush=True)
             self.client.complete_multipart_upload(
                 Bucket=self.bucket, Key=key, UploadId=upload_id,
                 MultipartUpload={"Part": sorted(parts, key=lambda part: part["PartNumber"])},
@@ -202,7 +219,7 @@ class CosStore:
 
     def upload_part_with_retry(self, **kwargs):
         from qcloud_cos import CosClientError, CosServiceError
-        # Serial small requests reduce stalled writes on the cross-border route.
+        # Small requests keep cross-border retries bounded to a single part.
         # Retry the same immutable bytes and upload ID; never restart good parts.
         for attempt in range(PART_ATTEMPTS):
             try:
