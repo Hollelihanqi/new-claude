@@ -161,3 +161,21 @@ SDK 行为依据：[腾讯云错误处理说明](https://www.tencentcloud.com/in
 发布前状态：使用本地编译的修复版完成验收，系统 `C:\Program Files\PathMux` 下的旧 MSI 安装没有替换。替换系统安装需要 Windows 管理员权限；本地 `PathMux_3.3.14_x64-setup.exe` 仅为验收修复包，不能视作线上正式版。正式发布版本为 v3.3.15，发布门禁和范围见 `docs/releases/v3.3.15.md`。macOS 真机及系统安装替换不在本次验收结论中。
 
 临时诊断脚本和 Temp 输出已清理；原状态、摘要与诊断结果在验收期间保留于上述 maintenance 目录。用户随后明确要求正式发版后清理测试进程、测试数据及本地修复包，因此本轮 maintenance 目录、验收进程和临时构建产物需一并清理。真实账号、实例配置与会话不属于测试数据，不删除。
+
+
+## 2026-12-05 更新后再次出现 Windows 设置停止
+
+本机官方商店包为 OpenAI.Codex 26.1201.5006.0，内置 CLI 为 0.174.0-alpha.17。同一实例日志在 13 点仍选择 MXC，14:55 起选择 elevated；本机始终报告 MXC 可用。PathMux 创建实例时只写入 windows.sandbox=elevated，没有持久化 MXC 优先选项。当前官方桌面程序会根据其 preferMxc 开关向 app-server 追加 features.prefer_mxc=true；依赖这一启动开关不能保证独立实例持续选择 MXC。以上证据不能证明是更新直接改写了配置文件。
+
+本次修复：
+
+- Windows 新建实例显式保存 features.prefer_mxc=true，同时保留 windows.sandbox=elevated。由官方客户端检查设备能力和管理策略，在可用时选 MXC，否则沿用 elevated 初始化；不由 PathMux 模拟系统能力，也不切换到隔离较弱的 unelevated。
+- 已有实例在 process::launch_at 确认完全停止后、共享凭证准备和官方运行环境选择之前补齐缺失的优先选项。普通启动和打开目标会话共用此入口。运行中恢复窗口不迁移；失败阻止本次启动，重试幂等。
+- 保留显式 mxc/unelevated 和已有 prefer_mxc 值（包括 false），保留账号、数据库目录、模型、批准策略、注释及其他功能配置。macOS 不生成或迁移 Windows 选项，继续使用官方平台沙箱。
+- 原真实实例验收测试更名为 existing_windows_profile_launches_with_selected_sandbox，增加 PATHMUX_TEST_EXPECTED_SANDBOX=mxc/elevated，分别断言真实执行身份，不再固定假定所有设备使用旧沙箱。
+
+依据：[官方 Windows sandbox 配置与回退说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)。本机使用 elevated 回退值加 prefer_mxc=true，官方服务返回 ready；新建和迁移后的配置均需通过真实官方 command/exec 验证，不能只以 ready 或编译成功代表界面验收。
+
+本机验证：pnpm build、196 项前端测试、464 项 Rust 测试、cargo fmt -- --check 和 git diff --check 通过。显式运行 official_client_runs_new_and_migrated_profiles_in_mxc 通过：新配置和旧配置迁移均由真实官方 app-server 返回 ready，执行身份为当前用户；同一写入命令在 readOnly 下失败且无文件产生，在 workspaceWrite 下成功且内容正确。测试不打开桌面、不登录、不请求模型；临时配置、写入文件和 app-server 随测试清理。
+
+最初手工探针的 command/exec 使用 cmd.exe /c echo 参数返回命令语法错误，该次不算执行通过；后续以上述真实身份及读写边界测试取得完整证据。Windows/macOS CI 以本次提交对应运行记录为准。新实例界面、不支持 MXC 的设备回退及 macOS 真机尚未验收，不能将本机探针或单元测试表述为这些场景已通过。

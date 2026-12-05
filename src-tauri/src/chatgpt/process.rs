@@ -705,6 +705,8 @@ fn launch_at(
         return reopen(live, dir, thread_id);
     }
     require_stopped(&all, dir)?;
+    // Do not migrate a live profile while its client may be saving settings.
+    storage::restore_sandbox_preferences(dir)?;
     // 在实例停止时收敛共享沙箱凭证，再选择适合独立目录的官方运行环境。
     super::sandbox::prepare_profile(dir)?;
     launcher::prepare_runtime(Path::new(&app.executable), dir)?;
@@ -1248,8 +1250,11 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
-    #[ignore = "opens an existing registered profile and leaves its real window open; set PATHMUX_TEST_EXISTING_PROFILE_ID and PATHMUX_PACKAGE_TEST_LAUNCHER"]
-    fn existing_windows_profile_launches_with_elevated_sandbox() {
+    #[ignore = "opens an existing registered profile and leaves its real window open; set PATHMUX_TEST_EXISTING_PROFILE_ID, PATHMUX_TEST_EXPECTED_SANDBOX, and PATHMUX_PACKAGE_TEST_LAUNCHER"]
+    fn existing_windows_profile_launches_with_selected_sandbox() {
+        let expected_sandbox = std::env::var("PATHMUX_TEST_EXPECTED_SANDBOX")
+            .expect("explicitly select the expected mxc or elevated sandbox");
+        assert!(matches!(expected_sandbox.as_str(), "mxc" | "elevated"));
         let id = std::env::var("PATHMUX_TEST_EXISTING_PROFILE_ID")
             .expect("explicitly select an existing real profile");
         let root = storage::root().unwrap();
@@ -1257,11 +1262,6 @@ mod tests {
         assert!(registry.profiles.iter().any(|profile| profile.id == id));
         let dir = storage::profile_dir(&root, &id).unwrap();
         require_stopped(&snapshot().unwrap(), &dir).unwrap();
-        let config = fs::read_to_string(dir.join("codex/config.toml"))
-            .unwrap()
-            .parse::<toml_edit::DocumentMut>()
-            .unwrap();
-        assert_eq!(config["windows"]["sandbox"].as_str(), Some("elevated"));
         let app = discovery::discover(registry.installation.as_deref()).unwrap();
         assert!(launcher::package_root(Path::new(&app.executable)).is_some());
         launch(&app, &dir).unwrap();
@@ -1293,12 +1293,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result["exitCode"], 0, "sandbox command failed: {result}");
-        assert!(result["stdout"]
-            .as_str()
-            .unwrap()
-            .to_ascii_lowercase()
-            .contains("codexsandboxoffline"));
-        println!("Existing profile {id}: package identity, account, readiness, and elevated offline command passed (pid {})", live.pid);
+        let identity = result["stdout"].as_str().unwrap().trim();
+        if expected_sandbox == "mxc" {
+            assert_eq!(
+                identity,
+                output(&mut Command::new("whoami.exe")).unwrap().trim()
+            );
+        } else {
+            assert!(identity
+                .to_ascii_lowercase()
+                .contains("codexsandboxoffline"));
+        }
+        println!("Existing profile {id}: package identity, account, readiness, and {expected_sandbox} command passed (pid {})", live.pid);
     }
     #[test]
     #[cfg(target_os = "macos")]

@@ -160,13 +160,17 @@ pub fn profile_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 pub fn config_text(dir: &Path) -> String {
+    config_text_for_platform(dir, cfg!(windows))
+}
+
+fn config_text_for_platform(dir: &Path, windows: bool) -> String {
     let db = dir.join("codex/db");
-    #[allow(unused_mut)]
     let mut text = format!("# Managed by PathMux: credentials and state stay in this profile.\ncli_auth_credentials_store = \"file\"\nmcp_oauth_credentials_store = \"file\"\nsqlite_home = {}\n", serde_json::to_string(&db.to_string_lossy()).unwrap());
-    // 客户端只有在 [windows] sandbox 存在时才认为沙箱已配置；缺少该键会触发
-    // 重新 setup，把全机共享账号的密码改掉。
-    #[cfg(windows)]
-    text.push_str("\n[windows]\nsandbox = \"elevated\"\n");
+    if windows {
+        // The official client checks MXC support and policy; elevated remains
+        // the fallback on devices where MXC cannot be used.
+        text.push_str("\n[features]\nprefer_mxc = true\n\n[windows]\nsandbox = \"elevated\"\n");
+    }
     text
 }
 
@@ -198,6 +202,38 @@ fn verified_config(dir: &Path) -> Result<toml_edit::DocumentMut, String> {
 
 pub fn verify_config(dir: &Path) -> Result<(), String> {
     verified_config(dir).map(|_| ())
+}
+
+/// Upgrade PathMux's legacy default only before a stopped profile starts.
+pub fn restore_sandbox_preferences(dir: &Path) -> Result<(), String> {
+    restore_sandbox_preferences_for_platform(dir, cfg!(windows))
+}
+
+fn restore_sandbox_preferences_for_platform(dir: &Path, windows: bool) -> Result<(), String> {
+    if !windows {
+        return Ok(());
+    }
+    let mut doc = verified_config(dir)?;
+    let sandbox = doc
+        .get("windows")
+        .and_then(|item| item.get("sandbox"))
+        .and_then(|item| item.as_str());
+    // Preserve explicit MXC/unelevated choices. Only upgrade the elevated
+    // default, or profiles predating that default.
+    if sandbox.is_some_and(|value| value != "elevated") {
+        return Ok(());
+    }
+    let features = doc
+        .entry("features")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_like_mut()
+        .ok_or("实例 features 配置必须是 TOML 表，请检查实例配置后重试")?;
+    if features.contains_key("prefer_mxc") {
+        return Ok(());
+    }
+    features.insert("prefer_mxc", toml_edit::value(true));
+    crate::sync::write_bytes_atomic(&dir.join("codex/config.toml"), doc.to_string().as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 pub fn restore_login_choices(dir: &Path) -> Result<(), String> {
@@ -259,6 +295,149 @@ pub fn create(root: &Path, r: &mut Registry, display_name: &str) -> Result<Profi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_profile_sandbox_defaults_cover_windows_and_macos() {
+        for windows in [true, false] {
+            let text = config_text_for_platform(Path::new("/profiles/new"), windows);
+            let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+            let expected_db = Path::new("/profiles/new").join("codex/db");
+            assert_eq!(doc["sqlite_home"].as_str(), expected_db.to_str());
+            if windows {
+                assert_eq!(doc["features"]["prefer_mxc"].as_bool(), Some(true));
+                assert_eq!(doc["windows"]["sandbox"].as_str(), Some("elevated"));
+            } else {
+                assert!(doc.get("features").is_none());
+                assert!(doc.get("windows").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn existing_windows_profiles_prefer_mxc_without_changing_fallback_or_permissions() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::create_dir(dir.join("codex")).unwrap();
+        let path = dir.join("codex/config.toml");
+        let original = format!(
+            "{}# Keep user permissions\napproval_policy = \"on-request\"\nmodel = \"custom-model\"\n\n[windows]\nsandbox = \"elevated\" # fallback\n\n[features]\nother_feature = false\n",
+            config_text_for_platform(dir, false)
+        );
+        fs::write(&path, &original).unwrap();
+        restore_sandbox_preferences_for_platform(dir, true).unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        let doc = updated.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["features"]["prefer_mxc"].as_bool(), Some(true));
+        assert_eq!(doc["features"]["other_feature"].as_bool(), Some(false));
+        assert_eq!(doc["windows"]["sandbox"].as_str(), Some("elevated"));
+        assert_eq!(doc["approval_policy"].as_str(), Some("on-request"));
+        assert_eq!(doc["model"].as_str(), Some("custom-model"));
+        assert!(updated.contains("# fallback"));
+        assert!(updated.contains("# Keep user permissions"));
+        verify_config(dir).unwrap();
+        restore_sandbox_preferences_for_platform(dir, true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+    }
+
+    #[test]
+    fn explicit_sandbox_choices_and_macos_configs_are_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::create_dir(dir.join("codex")).unwrap();
+        let path = dir.join("codex/config.toml");
+        let base = config_text_for_platform(dir, false);
+        for (windows, settings) in [
+            (true, "[windows]\nsandbox = \"mxc\"\n"),
+            (true, "[windows]\nsandbox = \"unelevated\"\n"),
+            (true, "[features]\nprefer_mxc = false\n"),
+            (true, "[features]\nprefer_mxc = true\n"),
+            (false, "[features]\nother_feature = true\n"),
+        ] {
+            let original = format!("{base}\n{settings}");
+            fs::write(&path, &original).unwrap();
+            restore_sandbox_preferences_for_platform(dir, windows).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
+        let invalid = format!("{base}features = false\n");
+        fs::write(&path, &invalid).unwrap();
+        assert!(restore_sandbox_preferences_for_platform(dir, true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an MXC-capable device and PATHMUX_TEST_CODEX_CLI; no desktop, login, or model calls"]
+    fn official_client_runs_new_and_migrated_profiles_in_mxc() {
+        let cli =
+            std::env::var("PATHMUX_TEST_CODEX_CLI").expect("select the installed official CLI");
+        let current_user = process::output(&mut Command::new("whoami.exe")).unwrap();
+        for migrated in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            fs::create_dir(dir.join("codex")).unwrap();
+            fs::create_dir(dir.join("codex/db")).unwrap();
+            let config = if migrated {
+                format!(
+                    "{}\n[windows]\nsandbox = \"elevated\"\n",
+                    config_text_for_platform(dir, false)
+                )
+            } else {
+                config_text(dir)
+            };
+            fs::write(dir.join("codex/config.toml"), config).unwrap();
+            restore_sandbox_preferences(dir).unwrap();
+            let mut client = super::super::rpc::Client::start(&cli, dir).unwrap();
+            let ready = client
+                .call("windowsSandbox/readiness", serde_json::json!({}))
+                .unwrap();
+            assert_eq!(ready["status"], "ready", "migrated={migrated}: {ready}");
+            let identity = client
+                .call(
+                    "command/exec",
+                    serde_json::json!({
+                        "command": ["C:\\Windows\\System32\\whoami.exe"],
+                        "cwd": dir,
+                        "sandboxPolicy": {"type": "readOnly", "networkAccess": false},
+                        "timeoutMs": 20000
+                    }),
+                )
+                .unwrap();
+            assert_eq!(identity["exitCode"], 0, "{identity}");
+            assert_eq!(
+                identity["stdout"].as_str().unwrap().trim(),
+                current_user.trim()
+            );
+            let target = dir.join("sandbox-write-probe.txt");
+            let script = format!(
+                "$ErrorActionPreference='Stop'; [IO.File]::WriteAllText('{}','probe')",
+                target.to_string_lossy().replace('\'', "''")
+            );
+            let command = [
+                "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &script,
+            ];
+            for writable in [false, true] {
+                let policy = if writable {
+                    serde_json::json!({"type": "workspaceWrite", "writableRoots": [dir], "networkAccess": false})
+                } else {
+                    serde_json::json!({"type": "readOnly", "networkAccess": false})
+                };
+                let result = client
+                    .call(
+                        "command/exec",
+                        serde_json::json!({"command": command, "cwd": dir, "sandboxPolicy": policy, "timeoutMs": 20000}),
+                    )
+                    .unwrap();
+                assert_eq!(result["exitCode"] == 0, writable, "{result}");
+                assert_eq!(target.exists(), writable, "migrated={migrated}");
+            }
+            assert_eq!(fs::read_to_string(&target).unwrap(), "probe");
+            drop(client);
+        }
+    }
+
     #[test]
     fn profiles_are_independent_and_names_never_become_paths() {
         let temp = tempfile::tempdir().unwrap();
