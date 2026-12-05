@@ -179,3 +179,5 @@ SDK 行为依据：[腾讯云错误处理说明](https://www.tencentcloud.com/in
 本机验证：pnpm build、196 项前端测试、464 项 Rust 测试、cargo fmt -- --check 和 git diff --check 通过。显式运行 official_client_runs_new_and_migrated_profiles_in_mxc 通过：新配置和旧配置迁移均由真实官方 app-server 返回 ready，执行身份为当前用户；同一写入命令在 readOnly 下失败且无文件产生，在 workspaceWrite 下成功且内容正确。测试不打开桌面、不登录、不请求模型；临时配置、写入文件和 app-server 随测试清理。
 
 最初手工探针的 command/exec 使用 cmd.exe /c echo 参数返回命令语法错误，该次不算执行通过；后续以上述真实身份及读写边界测试取得完整证据。Windows/macOS CI 以本次提交对应运行记录为准。新实例界面、不支持 MXC 的设备回退及 macOS 真机尚未验收，不能将本机探针或单元测试表述为这些场景已通过。
+
+发布过程补记：修复提交的 macOS CI 暴露两项新增测试使用 /var 临时目录别名，verified_config 按既有安全规则拒绝链接路径。将测试目录 canonicalize 后继续执行原断言，不修改生产路径检查。v3.3.17 发布运行停止，使用新 Tag v3.3.18 重新执行双平台发布门禁。

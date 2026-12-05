@@ -315,7 +315,8 @@ mod tests {
     #[test]
     fn existing_windows_profiles_prefer_mxc_without_changing_fallback_or_permissions() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
+        let canonical_dir = temp.path().canonicalize().unwrap();
+        let dir = canonical_dir.as_path();
         fs::create_dir(dir.join("codex")).unwrap();
         let path = dir.join("codex/config.toml");
         let original = format!(
@@ -341,7 +342,8 @@ mod tests {
     #[test]
     fn explicit_sandbox_choices_and_macos_configs_are_preserved() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
+        let canonical_dir = temp.path().canonicalize().unwrap();
+        let dir = canonical_dir.as_path();
         fs::create_dir(dir.join("codex")).unwrap();
         let path = dir.join("codex/config.toml");
         let base = config_text_for_platform(dir, false);
@@ -372,7 +374,8 @@ mod tests {
         let current_user = process::output(&mut Command::new("whoami.exe")).unwrap();
         for migrated in [false, true] {
             let temp = tempfile::tempdir().unwrap();
-            let dir = temp.path();
+            let canonical_dir = temp.path().canonicalize().unwrap();
+            let dir = canonical_dir.as_path();
             fs::create_dir(dir.join("codex")).unwrap();
             fs::create_dir(dir.join("codex/db")).unwrap();
             let config = if migrated {
