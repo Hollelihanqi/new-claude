@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { browserStorage } from "./safeStorage";
+import { api } from "./api";
 import { createRoot } from "react-dom/client";
 import { MantineProvider, createTheme } from "@mantine/core";
 import type { MantineColorsTuple } from "@mantine/core";
@@ -27,6 +28,19 @@ import {
   type SystemColorScheme,
   watchSystemColorScheme,
 } from "./systemColorScheme";
+import {
+  applyReducedMotion,
+  pollSystemReducedMotion,
+  readWebviewReducedMotion,
+  REDUCED_MOTION_POLL_MS,
+  REDUCED_MOTION_QUERY,
+  resolveReducedMotion,
+  watchWebviewReducedMotion,
+} from "./reducedMotion";
+
+function motionMedia() {
+  return typeof window.matchMedia === "function" ? window.matchMedia(REDUCED_MOTION_QUERY) : null;
+}
 
 const THEME_COLORS: Record<Scheme, MantineColorsTuple> = {
   ocean: ["#e9f5ff", "#d3eaff", "#a8d5ff", "#78bfff", "#48a9ff", "#2496f3", "#147fd7", "#0b68b5", "#07518e", "#063d6b"],
@@ -98,6 +112,32 @@ function Root() {
     setColorSchemePreference(next);
     storeColorSchemePreference(browserStorage, next);
   }, []);
+
+  // WebView 的 prefers-reduced-motion 可能是陈旧缓存：定时向后端读取真实的系统偏好，
+  // 只有后端还没有给出过结果时才参考 WebView。
+  const [systemReducedMotion, setSystemReducedMotion] = useState<boolean | null>(null);
+  const [webviewReducedMotion, setWebviewReducedMotion] = useState<boolean | null>(() =>
+    readWebviewReducedMotion(motionMedia())
+  );
+  useEffect(() => {
+    const media = motionMedia();
+    if (!media) return;
+    setWebviewReducedMotion(readWebviewReducedMotion(media));
+    return watchWebviewReducedMotion(media, setWebviewReducedMotion);
+  }, []);
+  useEffect(
+    () =>
+      pollSystemReducedMotion({
+        read: () => api.systemReducedMotion(),
+        onResult: setSystemReducedMotion,
+        setTimer: (callback) => window.setInterval(callback, REDUCED_MOTION_POLL_MS),
+        clearTimer: (handle) => window.clearInterval(handle as number),
+      }),
+    []
+  );
+  const reducedMotion = resolveReducedMotion(systemReducedMotion, webviewReducedMotion);
+  // 在绘制前写入，首个可见帧就按正确的动态效果呈现。
+  useLayoutEffect(() => applyReducedMotion(document.documentElement, reducedMotion), [reducedMotion]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = scheme;

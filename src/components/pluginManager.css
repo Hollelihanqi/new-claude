@@ -88,7 +88,7 @@
 .plugin-status-control .mantine-Switch-input:checked:disabled + .mantine-Switch-track { background: #00a675; border-color: #00a675; }
 .plugin-refresh-spinner { animation: plugin-refresh-rotation 0.8s linear infinite; }
 @keyframes plugin-refresh-rotation { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .plugin-refresh-spinner { animation: none; } }
+html[data-reduced-motion="true"] .plugin-refresh-spinner { animation: none; }
 @media (max-width: 800px) {
   .plugin-scope-banner { flex-wrap: wrap; }
   .plugin-scope-feedback { flex-basis: 100%; }

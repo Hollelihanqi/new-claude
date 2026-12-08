@@ -643,6 +643,8 @@ export const api = {
   // 刷新终端集成，并把共享 Skills / Agents / MCP 单向分发到受管理环境
   syncAll: (): Promise<string> => invoke("sync_all"),
   environment: (): Promise<EnvInfo> => invoke("environment"),
+  /** 系统是否要求减弱动态效果；后端每次都实时读取，不缓存。 */
+  systemReducedMotion: (): Promise<boolean> => invoke("system_reduced_motion"),
   setClaudeExecutable: (path: string): Promise<ClaudeDetection> =>
     invoke("set_claude_executable", { path }),
   profileRuntimeInfo: (): Promise<ProfileRuntimeInfo[]> => invoke("profile_runtime_info"),

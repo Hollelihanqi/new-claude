@@ -23,3 +23,10 @@ describe("模型检测 IPC 参数契约", () => {
     });
   });
 });
+
+describe("减弱动态偏好 IPC 契约", () => {
+  it("通过后端命令实时读取，命令名与 Rust 侧一致", async () => {
+    await api.systemReducedMotion();
+    expect(invoke).toHaveBeenLastCalledWith("system_reduced_motion");
+  });
+});

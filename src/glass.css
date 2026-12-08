@@ -844,10 +844,10 @@ html[data-mantine-color-scheme="dark"] .guide-command-row code {
 .instance-health-dot.checking { color: rgba(125, 130, 136, .15); background: #7d8288; animation: health-dot-pulse 1.2s ease-in-out infinite; }
 @keyframes health-dot-pulse { 50% { opacity: .35; } }
 @keyframes health-dot-breathe { 50% { opacity: 1; box-shadow: 0 0 0 6px currentColor; } }
-/* 尊重系统「减弱动态效果」：状态提示不得依赖动画传达信息（点常亮即可辨色）。 */
-@media (prefers-reduced-motion: reduce) {
-  .instance-health-dot { animation: none; }
-}
+/* 尊重系统「减弱动态效果」：状态提示不得依赖动画传达信息（点常亮即可辨色）。
+   开关来自后端实时读取的系统偏好（html[data-reduced-motion]，见 src/reducedMotion.ts）；
+   不使用 prefers-reduced-motion 媒体查询，它在 Windows 上会缓存远程桌面会话期间的旧值。 */
+html[data-reduced-motion="true"] .instance-health-dot { animation: none; }
 .instance-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .environment-stat {
   min-width: 0; padding: 13px; display: flex; align-items: center; gap: 10px;
@@ -1529,7 +1529,7 @@ html[data-mantine-color-scheme="dark"] .plugin-env-tab[aria-selected="true"] {
 .plugin-env-switch[data-checked="false"] .mantine-Switch-label { color: var(--app-secondary-text); }
 .plugin-switch-spinner { color: #00a675; animation: plugin-switch-spin .85s linear infinite; }
 @keyframes plugin-switch-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .plugin-switch-spinner { animation: none; } }
+html[data-reduced-motion="true"] .plugin-switch-spinner { animation: none; }
 .plugin-card-actions {
   margin-top: auto;
   padding-top: 12px;
@@ -1807,7 +1807,7 @@ html[data-mantine-color-scheme="dark"] .extension-empty-icon {
 .usage-loading-error { max-width: min(460px, 100%); margin: 15px 0; color: var(--mantine-color-red-7); font-size: 12px; overflow-wrap: anywhere; }
 @keyframes usage-loading-float { 50% { transform: translateY(-5px); } }
 @keyframes usage-loading-sweep { to { transform: translateX(165%); } }
-@media (prefers-reduced-motion: reduce) { .usage-loading-mark, .usage-loading-progress span { animation: none; } }
+html[data-reduced-motion="true"] .usage-loading-mark, html[data-reduced-motion="true"] .usage-loading-progress span { animation: none; }
 .theme-studio { padding: 20px; }
 html[data-theme="apple"] .theme-studio,
 html[data-theme="apple"] .settings-list,
@@ -2149,13 +2149,11 @@ html[data-theme="apple"] .side-nav-item:active {
   .theme-gallery { grid-template-columns: 1fr; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .app-shell,
-  .app-sidebar,
-  .app-header,
-  .glass-card,
-  .theme-choice { transition: none !important; }
-}
+html[data-reduced-motion="true"] .app-shell,
+html[data-reduced-motion="true"] .app-sidebar,
+html[data-reduced-motion="true"] .app-header,
+html[data-reduced-motion="true"] .glass-card,
+html[data-reduced-motion="true"] .theme-choice { transition: none !important; }
 
 /* ChatGPT 多开：整页滚动；标题位于内容卡片外，实例卡片保留独立层次。 */
 .chatgpt-scroll { min-height: 0; overflow-y: auto; padding-right: 3px; overscroll-behavior: contain; }
@@ -2168,7 +2166,7 @@ html[data-theme="apple"] .side-nav-item:active {
 .chatgpt-page .mantine-Button-root:focus-visible { outline: 2px solid var(--theme-base); outline-offset: 2px; }
 .chatgpt-button-spinner { display: block; transform-box: fill-box; transform-origin: center; animation: chatgpt-button-spin .9s linear infinite; }
 @keyframes chatgpt-button-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .chatgpt-page .mantine-Button-root { transition: none; } }
+html[data-reduced-motion="true"] .chatgpt-page .mantine-Button-root { transition: none; }
 .chatgpt-page-empty { min-height: 100%; }
 .chatgpt-page-empty .chatgpt-console { flex: 1; display: flex; flex-direction: column; }
 .chatgpt-page-empty .chatgpt-onboarding { flex: 1; }
@@ -2264,7 +2262,7 @@ html[data-mantine-color-scheme="dark"] .status-modal-info { --status-modal-accen
 .chatgpt-runtime-error { color: var(--mantine-color-red-7); }
 .chatgpt-runtime-error .chatgpt-runtime-line { background: var(--mantine-color-red-5); }
 @keyframes chatgpt-runtime-flow { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
-@media (prefers-reduced-motion: reduce) { .chatgpt-runtime-running .chatgpt-runtime-line::after { animation: none; left: 65%; } .chatgpt-profile::after { transition: none; } }
+html[data-reduced-motion="true"] .chatgpt-runtime-running .chatgpt-runtime-line::after { animation: none; left: 65%; } html[data-reduced-motion="true"] .chatgpt-profile::after { transition: none; }
 .chatgpt-profile-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .chatgpt-profile-action.mantine-Button-root { min-width: 86px; height: 34px; padding: 0 13px; background: color-mix(in srgb, var(--theme-base) 7%, var(--app-surface)); border: 1px solid color-mix(in srgb, var(--theme-base) 10%, var(--app-subtle-border)); border-radius: 11px; box-shadow: none; font-weight: 650; }
 .chatgpt-profile-action.mantine-Button-root[data-disabled] { opacity: .48; }
@@ -2434,7 +2432,7 @@ html[data-mantine-color-scheme="dark"] .status-modal-info { --status-modal-accen
 @keyframes chatgpt-loading-breathe { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 @keyframes chatgpt-loading-shimmer { to { transform: translateX(100%); } }
 @media (max-width: 700px) { .chatgpt-loading-card:last-child { display: none; } .chatgpt-loading-card { padding: 12px; } }
-@media (prefers-reduced-motion: reduce) {
-  .chatgpt-loading-halo, .chatgpt-loading-satellite, .chatgpt-loading-dots i { animation: none; }
-  .chatgpt-loading-card::after { display: none; }
-}
+html[data-reduced-motion="true"] .chatgpt-loading-halo,
+html[data-reduced-motion="true"] .chatgpt-loading-satellite,
+html[data-reduced-motion="true"] .chatgpt-loading-dots i { animation: none; }
+html[data-reduced-motion="true"] .chatgpt-loading-card::after { display: none; }

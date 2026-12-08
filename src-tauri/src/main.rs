@@ -11,6 +11,7 @@ mod credentials;
 mod extensions;
 mod health;
 mod mcp;
+mod motion;
 mod shared_config;
 mod sync;
 mod window_layout;
@@ -3665,6 +3666,7 @@ fn main() {
             environment,
             set_claude_executable,
             profile_runtime_info,
+            motion::system_reduced_motion,
             extensions::resource_overview,
             extensions::import_default_resource,
             extensions::install_resource_from_path,
