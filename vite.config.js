@@ -20,5 +20,13 @@ export default defineConfig({
   build: {
     target: "es2021",
     outDir: "dist",
+    // 统计面板有数据时才加载 ECharts 和绘图引擎。
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "chart-renderer", test: /[\\/]node_modules[\\/]zrender[\\/]/ }],
+        },
+      },
+    },
   },
 });

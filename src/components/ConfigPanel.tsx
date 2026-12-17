@@ -41,6 +41,7 @@ import {
   IconRefresh,
 } from "@tabler/icons-react";
 import { api } from "../api";
+import { browserStorage } from "../safeStorage";
 import type { EnvInfo, Profile, ModelPinWarning, ProfileRuntimeInfo, UsageStats } from "../api";
 import InstanceSettingsCard from "./InstanceSettingsCard";
 import StableRefreshButton from "./StableRefreshButton";
@@ -106,9 +107,30 @@ export default function ConfigPanel({
 }) {
   const pageActive = usePageActive();
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const hiddenKey = "pathmux.hidden-environments.v1";
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try {
+      const names = JSON.parse(browserStorage.getItem(hiddenKey) || "[]");
+      return Array.isArray(names) ? names.filter(n => typeof n === "string") : [];
+    } catch { return []; }
+  });
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenCount = profiles.filter(p => hidden.includes(p.name)).length;
+  const setVisibility = (name: string, visible: boolean) => {
+    const next = visible ? hidden.filter(n => n !== name) : [...hidden, name];
+    setHidden(next);
+    browserStorage.setItem(hiddenKey, JSON.stringify(next));
+  };
   const [sel, setSel] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(empty);
   const [token, setToken] = useState("");
+  const drafts = useRef(new Map<string | null, { form: FormState; token: string }>());
+  const [probes, setProbes] = useState<Record<string, { at: number; ms: number; ok: boolean; detail: string }>>({});
+  const edit = (next: FormState, key = token) => {
+    drafts.current.set(sel, { form: next, token: key });
+    setForm(next);
+    setToken(key);
+  };
   const [status, setStatus] = useState<{ type: StatusType; msg: string; for?: string }>({
     type: "info",
     msg: "",
@@ -151,14 +173,16 @@ export default function ConfigPanel({
     api.modelPinWarnings().then((ws) => setPins(ws || [])).catch(() => {});
   };
 
+  const loadGeneration = useRef(0);
   const load = () => {
-    api
-      .listProfiles()
-      .then((ps) => setProfiles(ps || []))
-      .catch((e) => setStatus({ type: "error", msg: String(e) }));
+    const generation = ++loadGeneration.current;
+    const current = () => generation === loadGeneration.current;
+    api.listProfiles()
+      .then(ps => { if (current()) setProfiles(ps || []); })
+      .catch(e => { if (current()) setStatus({ type: "error", msg: String(e) }); });
     loadPins();
-    api.profileRuntimeInfo().then(setRuntime).catch(() => {});
-    api.lastVerification().then(setVerification).catch(() => {});
+    api.profileRuntimeInfo().then(info => { if (current()) setRuntime(info); }).catch(() => {});
+    api.lastVerification().then(result => { if (current()) setVerification(result); }).catch(() => {});
   };
   useEffect(load, [refreshRevision]);
   usePageActivation(load);
@@ -181,7 +205,8 @@ export default function ConfigPanel({
 
   const pickProfile = (p: Profile) => {
     selectProfile(p.name);
-    setForm({
+    const draft = drafts.current.get(p.name);
+    setForm(draft?.form ?? {
       name: p.name,
       type: p.type,
       baseUrl: p.baseUrl || "",
@@ -189,7 +214,7 @@ export default function ConfigPanel({
       sonnetModel: p.sonnetModel || "",
       haikuModel: p.haikuModel || "",
     });
-    setToken("");
+    setToken(draft?.token ?? "");
     setDetected([]);
     // 提示条是页面级共享状态，切环境必须清掉，否则上一个环境的报错会"跟着"过来
     setStatus({ type: "info", msg: "" });
@@ -197,13 +222,16 @@ export default function ConfigPanel({
 
   const onNew = () => {
     selectProfile(null);
-    setForm(empty);
-    setToken("");
+    const draft = drafts.current.get(null);
+    setForm(draft?.form ?? empty);
+    setToken(draft?.token ?? "");
     setDetected([]);
     setStatus({ type: "info", msg: "填写名称（即命令词，如 bj）后保存。" });
   };
 
+  const duplicate = !sel && profiles.find(p => p.name.toLowerCase() === form.name.trim().toLowerCase());
   const valid = () => {
+    if (duplicate) return "同名环境已存在，请直接打开已有环境。";
     const n = form.name.trim();
     if (!n) return "请填写环境名称。";
     // 编辑已有环境：名称不可改（输入框已禁用），旧规则时代的名字放行，只校验新建
@@ -275,6 +303,8 @@ export default function ConfigPanel({
       setStatus({ type: "error", msg: v });
       return;
     }
+    if (busyAction) return;
+    const submitted = drafts.current.get(sel);
     setBusyAction("save");
     try {
       const profile = {
@@ -285,16 +315,26 @@ export default function ConfigPanel({
         sonnetModel: form.sonnetModel.trim(),
         haikuModel: form.haikuModel.trim(),
       };
-      const msg = await api.saveProfile(profile, token || null);
-      setToken("");
+      const msg = await api.saveProfile(profile, token || null, sel);
+      const sameDraft = drafts.current.get(sel) === submitted;
+      if (sameDraft) drafts.current.delete(sel);
+      setProbes(previous => {
+        const next = { ...previous };
+        delete next[profile.name];
+        return next;
+      });
       load();
-      onChanged && onChanged();
+      onChanged?.();
+      if (selRef.current !== sel || !sameDraft) return;
+      setToken("");
+      setForm(profile);
       selectProfile(profile.name);
       setStatus({
         type: "success",
         msg: `已保存「${profile.name}」。${msg} 之后在新终端里运行：claude ${profile.name}`,
       });
     } catch (e) {
+      if (selRef.current !== sel) return;
       const m = String(e);
       setStatus({
         type: "error",
@@ -315,13 +355,16 @@ export default function ConfigPanel({
     setBusyAction("delete");
     try {
       const msg = await api.deleteProfile(sel);
+      drafts.current.delete(sel);
+      setVisibility(sel, true);
       setDeleteOpen(false);
-      onNew();
+      onChanged?.();
       load();
-      onChanged && onChanged();
+      if (selRef.current !== sel) return;
+      onNew();
       setStatus({ type: "success", msg: `${msg} 已更新终端集成，重开终端生效。` });
     } catch (e) {
-      setStatus({ type: "error", msg: String(e) });
+      if (selRef.current === sel) setStatus({ type: "error", msg: String(e) });
     } finally {
       setBusyAction("");
     }
@@ -332,16 +375,20 @@ export default function ConfigPanel({
   const isRouter = form.type === "router";
   const launchCommand = `claude ${sel || form.name.trim() || "<名称>"}`;
 
-  const usageFor = (name: string) => {
+  const usageToday = useMemo(() => {
     const today = new Date().toLocaleDateString("en-CA");
-    const rows = (usageData?.daily || []).filter((row) => {
-      if (row.profile !== name || row.datetime.length < 13) return false;
-      return new Date(`${row.datetime}:00:00Z`).toLocaleDateString("en-CA") === today;
-    });
-    return rows.reduce((sum, row) => ({ requests: sum.requests + row.requests, tokens: sum.tokens + row.input + row.output + row.cacheRead + row.cacheCreate }), { requests: 0, tokens: 0 });
-  };
-  const selectedUsage = sel ? usageFor(sel) : { requests: 0, tokens: 0 };
-  const mainUsage = usageFor("__main__");
+    const totals = new Map<string, { requests: number; tokens: number }>();
+    for (const row of usageData?.daily ?? []) {
+      if (row.datetime.length < 13 || new Date(`${row.datetime}:00:00Z`).toLocaleDateString("en-CA") !== today) continue;
+      const entry = totals.get(row.profile) ?? { requests: 0, tokens: 0 };
+      entry.requests += row.requests;
+      entry.tokens += row.input + row.output + row.cacheRead + row.cacheCreate;
+      totals.set(row.profile, entry);
+    }
+    return totals;
+  }, [usageData]);
+  const selectedUsage = usageToday.get(sel ?? "") ?? { requests: 0, tokens: 0 };
+  const mainUsage = usageToday.get("__main__") ?? { requests: 0, tokens: 0 };
   const fmtNumber = (value: number) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${(value / 1_000).toFixed(1)}K` : String(value);
   const formatLastUsed = (seconds?: number) => {
     if (!seconds) return "尚未使用";
@@ -353,13 +400,14 @@ export default function ConfigPanel({
   };
   const statusForProfile = (profile: Profile) => {
     const info = runtime.find((item) => item.name === profile.name);
-    const gatewayDown = !!verification?.gatewayFails?.includes(profile.name);
+    const probe = probes[profile.name];
+    const local = probe && probe.at >= (verification?.at ?? 0) ? probe : undefined;
+    const gatewayDown = local ? !local.ok : !!verification?.gatewayFails?.includes(profile.name);
     const status = profileRuntimeStatus(profile, info, !!env?.claude_found, gatewayDown);
-    // 「上次诊断」这种静态措辞会让刚跑完的检测看起来像陈年旧数据；
-    // 直接写明结论距离现在多久，用户自己判断新鲜度。
-    if (status.gatewayDown && verification) {
-      return { ...status, label: `网关未连通 · ${formatLastUsed(verification.at)}检测` };
+    if (status.gatewayDown) {
+      return { ...status, label: local ? "网关未连通" : "网关未连通（上次诊断）" };
     }
+    if (local?.ok && profile.type === "router" && status.healthy) return { ...status, label: "网关已连通", shortLabel: "已连通" };
     return status;
   };
 
@@ -372,30 +420,16 @@ export default function ConfigPanel({
   // 单环境网关复测：与诊断页同一套判定；结论由后端写回最近验证记录
   const onProbeGateway = async (name: string) => {
     setProbeBusy(name);
+    const start = performance.now();
+    const record = (ok: boolean, detail: string) => {
+      const sample = { at: Math.floor(Date.now() / 1000), ms: Math.round(performance.now() - start), ok, detail };
+      setProbes(previous => ({ ...previous, [name]: sample }));
+      if (selRef.current === name) setStatus({ type: ok ? "success" : "error", msg: `环境 ${name}：${detail}`, for: name });
+    };
     try {
-      const msg = await api.probeGateway(name);
-      // 结果属于发起检测的环境；用户已切换时不能显示到当前面板。
-      if (selRef.current === name) {
-        setStatus({ type: "success", msg: `环境 ${name}：${msg}`, for: name });
-      }
-      setVerification((previous) => ({
-        at: Math.floor(Date.now() / 1000),
-        problems: Math.max(0, (previous?.problems ?? 0) - (previous?.gatewayFails?.includes(name) ? 1 : 0)),
-        gatewayFails: (previous?.gatewayFails ?? []).filter((item) => item !== name),
-      }));
-    } catch (e) {
-      if (selRef.current === name) {
-        setStatus({ type: "error", msg: `环境 ${name}：${String(e)}`, for: name });
-      }
-      setVerification((previous) => {
-        const failures = previous?.gatewayFails ?? [];
-        const alreadyFailed = failures.includes(name);
-        return {
-          at: Math.floor(Date.now() / 1000),
-          problems: (previous?.problems ?? 0) + (alreadyFailed ? 0 : 1),
-          gatewayFails: alreadyFailed ? failures : [...failures, name],
-        };
-      });
+      record(true, await api.probeGateway(name));
+    } catch (error) {
+      record(false, String(error));
     } finally {
       // 只清自己那次探测的忙碌状态，避免旧环境的结果把新环境的 loading 清掉。
       setProbeBusy((current) => (current === name ? "" : current));
@@ -511,7 +545,7 @@ export default function ConfigPanel({
             {/* 默认 Claude**不是环境** —— 它是"没切环境"时的那个账户，本应用只读不写。
                 原先把这里写成「默认 Claude 环境」，等于把它当成了环境的一种。 */}
             <div><Text fw={650} size="sm">默认 Claude</Text></div>
-            <div className="main-account-usage"><strong>{mainUsage.requests}</strong><span>今日请求</span></div>
+            <div className="main-account-usage"><strong>{usageData ? mainUsage.requests : "—"}</strong><span>今日请求</span></div>
           </div>
           <Stack gap={4}>
             {profiles.length === 0 && (
@@ -519,11 +553,11 @@ export default function ConfigPanel({
                 还没有环境。点「新建」创建第一个（比如 bj）。
               </Text>
             )}
-            {profiles.map((p) => (
+            {profiles.filter(p => showHidden || !hidden.includes(p.name)).map((p) => (
               <NavLink
                 key={p.name}
                 active={sel === p.name}
-                label={<Text fw={650} size="sm">{p.name}</Text>}
+                label={<Text fw={650} size="sm">{p.name}{hidden.includes(p.name) ? " · 已隐藏" : null}</Text>}
                 description={`${p.type === "router" ? "网关环境" : "独立登录环境"} · ${statusForProfile(p).shortLabel}`}
                 leftSection={
                   p.type === "router" ? (
@@ -540,6 +574,11 @@ export default function ConfigPanel({
                 onClick={() => pickProfile(p)}
               />
             ))}
+            {hiddenCount > 0 && (
+              <Button variant="subtle" size="xs" onClick={() => setShowHidden(!showHidden)}>
+                {showHidden ? "收起已隐藏环境" : `显示已隐藏环境（${hiddenCount}）`}
+              </Button>
+            )}
           </Stack>
         </Card>
       </div>
@@ -565,20 +604,19 @@ export default function ConfigPanel({
                 </div>
               </Group>
               <Group gap="xs" wrap="nowrap" className="environment-editor-actions">
-                <Button
-                  variant="subtle"
-                  color="red"
-                  size="xs"
-                  leftSection={<IconTrash size={15} />}
-                  onClick={() => setDeleteOpen(true)}
-                  disabled={!sel}
-                >
-                  移除
-                </Button>
+                {sel && <Button variant="subtle" size="xs" disabled={!!busyAction} onClick={() => {
+                  const visible = hidden.includes(sel);
+                  setVisibility(sel, visible);
+                  if (!visible) {
+                    onNew();
+                    setStatus({ type: "info", msg: `已在列表中隐藏「${sel}」。配置和历史已保留，命令仍可用。` });
+                  }
+                }}>{hidden.includes(sel) ? "取消隐藏" : "隐藏环境"}</Button>}
                 <Button
                   size="xs"
                   leftSection={<IconDeviceFloppy size={15} />}
                   onClick={onSave}
+                  disabled={!!busyAction}
                   loading={busyAction === "save"}
                 >
                   保存更改
@@ -588,6 +626,12 @@ export default function ConfigPanel({
 
             <div className="environment-editor-content">
 
+            {duplicate && <Button variant="light" onClick={() => pickProfile(duplicate)}>打开已有环境 {duplicate.name}</Button>}
+            {drafts.current.has(sel) && <Group gap="xs"><Text size="xs" c="dimmed">有未保存的修改，仅暂存在当前窗口</Text>
+              <Button variant="subtle" size="compact-xs" disabled={!!busyAction} onClick={() => {
+                drafts.current.delete(sel);
+                if (selProfile) pickProfile(selProfile); else onNew();
+              }}>放弃修改</Button></Group>}
             {status.msg && (!status.for || status.for === sel) && (
               <Alert
                 variant="light"
@@ -603,11 +647,11 @@ export default function ConfigPanel({
                 <div className="environment-stat">
                   <div className="environment-stat-icon"><IconActivityHeartbeat size={17} /></div>
                   <div className="environment-stat-copy">
-                    <span>运行状态</span>
+                    <span>配置与连接</span>
                     <strong className={`status-${healthClass(selProfile)}`}>{statusForProfile(selProfile).label}</strong>
                   </div>
                   {isRouter && (
-                    <Tooltip label="检测当前环境" position="top" withArrow>
+                    <Tooltip label={drafts.current.has(sel) ? "先保存或放弃修改，再检测已保存的配置" : "检测当前环境"} position="top" withArrow>
                       <ActionIcon
                         className="environment-status-probe"
                         variant="subtle"
@@ -615,7 +659,7 @@ export default function ConfigPanel({
                         size={32}
                         aria-label="检测当前环境"
                         aria-busy={probeBusy === selProfile.name}
-                        disabled={probeBusy === selProfile.name}
+                        disabled={!!probeBusy || !!busyAction || drafts.current.has(sel)}
                         onClick={() => { void onProbeGateway(selProfile.name); }}
                       >
                         {probeBusy === selProfile.name
@@ -631,15 +675,18 @@ export default function ConfigPanel({
                 </div>
                 <div className="environment-stat">
                   <div className="environment-stat-icon"><IconMessageCircle size={17} /></div>
-                  <div className="environment-stat-copy"><span>今日请求</span><strong>{selectedUsage.requests}</strong></div>
+                  <div className="environment-stat-copy"><span>今日请求</span><strong>{usageData ? selectedUsage.requests : "—"}</strong></div>
                 </div>
                 <div className="environment-stat">
                   <div className="environment-stat-icon"><IconCoins size={17} /></div>
-                  <div className="environment-stat-copy"><span>今日 Token</span><strong>{fmtNumber(selectedUsage.tokens)}</strong></div>
+                  <div className="environment-stat-copy"><span>今日 Token</span><strong>{usageData ? fmtNumber(selectedUsage.tokens) : "—"}</strong></div>
                 </div>
               </div>
             )}
 
+            {sel && isRouter && probes[sel] && <Text size="xs" c="dimmed">
+              最近手动检测 · {new Date(probes[sel].at * 1000).toLocaleString()} · 耗时 {probes[sel].ms} ms · {probes[sel].detail}
+            </Text>}
             {selRuntime && (
               <div className="environment-runtime-card">
                 <div className="environment-runtime-path">
@@ -664,12 +711,12 @@ export default function ConfigPanel({
                   label="环境名称 = 你要输入的命令词"
                   description={
                     sel
-                      ? "名称创建后不可修改。如需改名，请删除后重新新建。"
+                      ? "命令名称创建后固定。删除环境会清除该环境的历史数据。"
                       : "例如 bj，之后在终端运行 claude bj。创建后名称不可修改。"
                   }
                   placeholder="bj"
                   value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.currentTarget.value })}
+                  onChange={(e) => edit({ ...form, name: e.currentTarget.value })}
                   readOnly={!!sel}
                   disabled={!!sel}
                 />
@@ -681,7 +728,7 @@ export default function ConfigPanel({
                     { value: "account", label: "独立登录环境（独立登录）" },
                   ]}
                   value={form.type}
-                  onChange={(v) => setForm({ ...form, type: (v || "router") as Profile["type"] })}
+                  onChange={(v) => edit({ ...form, type: (v || "router") as Profile["type"] })}
                   allowDeselect={false}
                 />
                 {isRouter && (
@@ -693,7 +740,7 @@ export default function ConfigPanel({
                   placeholder="https://gateway.example.com:8080/anthropic"
                   value={form.baseUrl}
                   onChange={(e) =>
-                    setForm({ ...form, baseUrl: e.currentTarget.value })
+                    edit({ ...form, baseUrl: e.currentTarget.value })
                   }
                 />
                 <PasswordInput
@@ -706,7 +753,7 @@ export default function ConfigPanel({
                   }
                   placeholder="gw-sk-••••••••"
                   value={token}
-                  onChange={(e) => setToken(e.currentTarget.value)}
+                  onChange={(e) => edit(form, e.currentTarget.value)}
                 />
                   </>
                 )}
@@ -746,21 +793,21 @@ export default function ConfigPanel({
                     placeholder="如 glm-5.2"
                     data={modelOpts}
                     value={form.opusModel}
-                    onChange={(v) => setForm({ ...form, opusModel: v })}
+                    onChange={(v) => edit({ ...form, opusModel: v })}
                   />
                   <Autocomplete
                     label="Sonnet · 日常默认"
                     placeholder="如 glm-5.1"
                     data={modelOpts}
                     value={form.sonnetModel}
-                    onChange={(v) => setForm({ ...form, sonnetModel: v })}
+                    onChange={(v) => edit({ ...form, sonnetModel: v })}
                   />
                   <Autocomplete
                     label="Haiku · 轻量快速"
                     placeholder="如 glm-5-turbo"
                     data={modelOpts}
                     value={form.haikuModel}
-                    onChange={(v) => setForm({ ...form, haikuModel: v })}
+                    onChange={(v) => edit({ ...form, haikuModel: v })}
                   />
                 </div>
               </section>
@@ -783,6 +830,12 @@ export default function ConfigPanel({
                 <div className="environment-command-line" aria-label="当前环境的启动命令">
                   <span className="environment-command-prompt" aria-hidden="true">$</span>
                   <code>{launchCommand}</code>
+                  {sel && <Button variant="white" size="compact-xs" ml="auto" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(launchCommand);
+                      setStatus({ type: "success", msg: "已复制启动命令", for: sel });
+                    } catch { setStatus({ type: "error", msg: "剪贴板不可用，请手动复制命令。", for: sel }); }
+                  }}>复制命令</Button>}
                 </div>
               </div>
             </section>
@@ -791,6 +844,14 @@ export default function ConfigPanel({
               <section className="environment-config-section environment-advanced-section">
                 <ConfigSectionHeading icon={<IconShieldLock size={18} />} title="权限与高级配置" description="该环境的 settings.json" />
                 <InstanceSettingsCard key={sel} name={sel} />
+                <details key={`delete-${sel}`} className="environment-danger">
+                  <summary>删除环境与历史数据</summary>
+                  <Group justify="space-between" mt="xs">
+                    <Text size="sm">只想精简列表时，可在上方选择「隐藏环境」。</Text>
+                    <Button variant="light" color="red" size="xs" leftSection={<IconTrash size={15} />}
+                      onClick={() => setDeleteOpen(true)} disabled={!!busyAction}>移除</Button>
+                  </Group>
+                </details>
               </section>
             )}
 

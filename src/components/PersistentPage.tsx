@@ -17,10 +17,10 @@ export function usePageActivation(refresh: () => void, activeOverride?: boolean)
   }, [active]);
 }
 
-// 分批预热页面及其只读数据；切换只改变可见性，不销毁表单和请求状态。
+// 默认首次进入时挂载；切换只改变可见性，不销毁表单和请求状态。
 export default function PersistentPage({ active, warmupDelay, children, fallback }: {
   active: boolean;
-  warmupDelay: number;
+  warmupDelay?: number;
   children: ReactNode;
   fallback?: ReactNode;
 }) {
@@ -29,6 +29,7 @@ export default function PersistentPage({ active, warmupDelay, children, fallback
     if (active) setReady(true);
   }, [active]);
   useEffect(() => {
+    if (warmupDelay === undefined) return;
     const timer = setTimeout(() => startTransition(() => setReady(true)), warmupDelay);
     return () => clearTimeout(timer);
   }, [warmupDelay]);

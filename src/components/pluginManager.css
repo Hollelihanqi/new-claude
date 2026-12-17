@@ -24,7 +24,7 @@
 .plugin-environment-table th:first-child { width: 23%; }
 .plugin-environment-table th:nth-child(2) { width: 86px; }
 .plugin-environment-table th:nth-child(5) { width: 142px; }
-.plugin-environment-table th:last-child { width: 172px; }
+.plugin-environment-table th:last-child { width: 204px; }
 .plugin-name-button { padding: 0; color: var(--app-strong-text); background: transparent; border: 0; font: inherit; font-size: 14px; font-weight: 750; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .plugin-name-button:hover:not(:disabled) { color: var(--mantine-primary-color-6); }
 .plugin-name-button:disabled { cursor: default; }

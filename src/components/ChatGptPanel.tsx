@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { browserStorage } from "../safeStorage";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Alert, Badge, Button, Group, Modal, PasswordInput, Select, Stack, Switch, Text, TextInput, Title } from "@mantine/core";
 import { IconBrandOpenai, IconCircleCheck, IconDeviceFloppy, IconFolderOpen, IconInfoCircle, IconKey, IconLoader2, IconPlayerPlay, IconPlayerStop, IconPlus, IconRefresh, IconX } from "@tabler/icons-react";
-import { api, type ChatGptAction, type ChatGptProfile, type ChatGptState } from "../api";
+import { readPreferences, savePreferences, sortedProfiles, type InstancePreference } from "./profilePreferences";
+import { api, type QuotaWindow, type ChatGptAction, type ChatGptProfile, type ChatGptState } from "../api";
 import RiskConfirm from "./RiskConfirm";
 import StatusModal from "./StatusModal";
 import ChatGptPanelHistory from "./ChatGptPanelHistory";
@@ -37,6 +39,27 @@ const DELETE_BLOCKED: Partial<Record<ChatGptProfile["status"], string>> = {
   error: "实例状态异常，暂时不能删除。请先点击「刷新」，按错误提示处理后再删除。",
 };
 
+function Quota({id}: {id:string}) {
+  const [pending,setPending] = useState(false);
+  const [data,setData] = useState<{at:number; windows:QuotaWindow[]} | null>(null);
+  const [error,setError] = useState("");
+  const check = async () => {
+    setPending(true); setError(""); setData(null);
+    try { const windows = await api.chatGptQuota(id); setData({ at:Date.now(), windows }); }
+    catch(e) { setError(String(e)); }
+    finally { setPending(false); }
+  };
+  return <div className="quota-summary">
+    <Button variant="subtle" size="compact-xs" disabled={pending} onClick={check}>{pending ? "查询中…" : "查询 Codex 额度"}</Button>
+    {error && <Text size="xs" c="orange">{error}</Text>}
+    {data && <><Text size="xs" c="dimmed">查询于 {new Date(data.at).toLocaleString()}</Text>
+      {data.windows.map((w,i) => <Text size="xs" key={i}>
+        {w.minutes ? w.minutes % 1440 === 0 ? `${w.minutes/1440} 天` : w.minutes % 60 === 0 ? `${w.minutes/60} 小时` : `${w.minutes} 分钟` : "Codex"} · {w.resetsAt && w.resetsAt * 1000 <= Date.now() ? "已到重置时间，请重新查询" : `剩余 ${Number(w.remaining.toFixed(1))}%${w.resetsAt ? " · " + new Date(w.resetsAt * 1000).toLocaleString() + " 重置" : ""}`}
+      </Text>)}
+    </>}
+  </div>;
+}
+
 export default function ChatGptPanel({ active = true }: { active?: boolean }) {
   const [state, setState] = useState<ChatGptState | null>(null);
   const [pendingActions, setPendingActions] = useState<string[]>([]);
@@ -67,6 +90,36 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
   const apiSavedProfile = state?.profiles.find(profile => profile.id === apiConfigId);
   const apiSavedBaseUrl = apiSavedProfile?.api?.baseUrl;
   const apiHasSavedKey = apiSavedProfile?.api?.hasKey;
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyVisited, setHistoryVisited] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const historyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (historyOpen) historyRef.current?.scrollIntoView({ block: "start" });
+  }, [historyOpen]);
+  const [unfinished, setUnfinished] = useState<string[]>([]);
+  const [preferences, setPreferences] = useState(readPreferences);
+  const sortKey = "pathmux.instance-sort";
+  const [sort, setSort] = useState(() => {
+    const saved = browserStorage.getItem(sortKey);
+    return saved === "name" || saved === "running" ? saved : "created";
+  });
+  const changePreference = (id: string, patch: InstancePreference | null) => {
+    setPreferences(current => {
+      const next = { ...current };
+      if (patch) next[id] = { ...next[id], ...patch };
+      else delete next[id];
+      return next;
+    });
+  };
+  useEffect(() => { savePreferences(preferences); }, [preferences]);
+  useEffect(() => {
+    if (!active || historyOpen) return;
+    let ignore = false;
+    api.chatGptUnfinishedTargets().then(ids => { if (!ignore) setUnfinished(ids); })
+      .catch(() => { if (!ignore) setMessage("无法读取未完成的复制任务，请在接续工作中检查目标队列。"); });
+    return () => { ignore = true; };
+  }, [active, historyOpen]);
   const [copySource, setCopySource] = useState<string | null>(null);
   const [initialCopy, setInitialCopy] = useState<{ source: string | null; target: string } | null>(null);
 
@@ -119,7 +172,7 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
     setState(next);
     diagnosticGeneration.current.set(p.id, (diagnosticGeneration.current.get(p.id) ?? 0) + 1);
     setDiagnostics(current => { const next = { ...current }; delete next[p.id]; return next; });
-    if (kind === "delete") setDeleting(null);
+    if (kind === "delete") { setDeleting(null); changePreference(p.id, null); }
   });
 
   const diagnose = async (p: ChatGptProfile) => {
@@ -165,7 +218,7 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
     const next = await api.chatGptCreateProfile(name.trim());
     if (alive.current) {
       const added = next.profiles.find(p => !state?.profiles.some(old => old.id === p.id));
-      if (added) setInitialCopy({ source: copySource, target: added.id });
+      if (added && copySource) { setInitialCopy({ source: copySource, target: added.id }); setHistoryVisited(true); setHistoryOpen(true); }
       setState(next); setCreating(false); setName(""); setCopySource(null);
     }
   });
@@ -233,7 +286,7 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
     });
   };
 
-  const profiles = state?.profiles ?? [];
+  const profiles = sortedProfiles(state?.profiles ?? [], preferences, sort);
   const deleteBlockReason = (profile: ChatGptProfile) =>
     pendingActions.some(label => label.endsWith(`:${profile.id}`) && label !== `delete:${profile.id}`)
       ? "实例正在执行操作，暂时不能删除。请等待操作完成后再删除。"
@@ -268,7 +321,26 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
     </section>
 
     {state && profiles.length > 0 && <section className="chatgpt-profile-section" aria-label="独立实例">
-      <Title order={4}>独立实例</Title>
+      <Group justify="space-between">
+        <Title order={4}>独立实例 · {profiles.length}</Title>
+        <Group gap="xs">
+          <Select size="xs" w={120} aria-label="实例排序" value={sort} allowDeselect={false}
+            onChange={v => {
+              if (v) {
+                setSort(v);
+                browserStorage.setItem(sortKey, v);
+              }
+            }} data={[{value:"created",label:"创建顺序"},{value:"name",label:"按名称"},{value:"running",label:"运行优先"}]} />
+          <Button size="xs" variant="light" aria-expanded={historyOpen} disabled={historyBusy} onClick={() => {
+            setHistoryVisited(true); setHistoryOpen(!historyOpen);
+          }}>{historyOpen ? "收起接续" : "接续工作"}</Button>
+        </Group>
+      </Group>
+      {!historyOpen && unfinished.some(id => profiles.some(p => p.id === id)) && <Alert color="orange">
+        有未完成的复制任务。{profiles.filter(p => unfinished.includes(p.id)).map(p => <Button key={p.id} size="compact-xs" variant="subtle" onClick={() => {
+          setInitialCopy({source:null, target:p.id}); setHistoryVisited(true); setHistoryOpen(true);
+        }}>查看 {p.name} 队列</Button>)}
+      </Alert>}
       <Text size="xs" c="dimmed" className="chatgpt-login-hint">账号登录：启动实例，在官方窗口选择账号登录；完成后点击「刷新」查看账号名与邮箱。API 模式需先关闭实例，在「API 配置」中切回账号登录。</Text>
       <div className="chatgpt-profile-list">
       {profiles.map((p) => { const diagnostic = diagnostics[p.id]; const tone = p.status === "stopped" ? !diagnostic || diagnostic.pending ? "checking" : diagnostic.healthy ? "healthy" : "warning" : p.status; return <div key={p.id} className="chatgpt-profile" data-profile-tone={tone}>
@@ -278,8 +350,10 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
             <div className="chatgpt-profile-copy">
               <div className="chatgpt-profile-heading">
                 <Text fw={700} className="chatgpt-profile-name">{p.name}</Text>
+                {preferences[p.id]?.pinned && <Badge size="xs">置顶</Badge>}
                 <Text size="xs" c="dimmed" className="chatgpt-profile-account" title={accountLabel(p).detail}>{accountLabel(p).label}</Text>
               </div>
+              {preferences[p.id]?.note && <Text size="xs" lineClamp={2}>{preferences[p.id].note}</Text>}
               {p.api && <Text size="xs" c="dimmed" className="chatgpt-profile-api-mode">{p.api.active ? `API · ${p.api.model}` : "账号登录 · API 配置已保存"}</Text>}
             </div>
           </div>
@@ -299,15 +373,26 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
             <Button className="chatgpt-profile-action" size="sm" variant="light" leftSection={<IconKey size={15} />} onClick={() => openApiConfig(p)}>API 配置</Button>
             {p.status === "closing" && <Button className="chatgpt-profile-action" size="sm" variant="light" leftSection={pending(`cleanup:${p.id}`) ? <IconLoader2 size={15} className="chatgpt-button-spinner" /> : <IconRefresh size={15} />} aria-busy={pending(`cleanup:${p.id}`)} onClick={() => void action(p, "cleanup")}>清理后台进程</Button>}
             {(p.status === "running" || p.status === "background") && <Button className="chatgpt-profile-action" size="sm" variant="light" leftSection={pending(`stop:${p.id}`) ? <IconLoader2 size={15} className="chatgpt-button-spinner" /> : <IconPlayerStop size={15} />} aria-busy={pending(`stop:${p.id}`)} disabled={pending(`stop:${p.id}`)} onClick={() => void action(p, "stop")}>{pending(`stop:${p.id}`) ? "正在关闭…" : "关闭"}</Button>}
+        </div>
+        {!p.api?.active && p.account?.status === "chatgpt" && <Quota id={p.id} key={p.account.email} />}
+        <details className="instance-more">
+          <summary>更多操作{p.api?.active && p.api.compatibilityEnabled ? " · 兼容模式已开启" : ""}</summary>
+          <TextInput label="本机备注" value={preferences[p.id]?.note || ""} maxLength={60}
+            onChange={e => changePreference(p.id,{note:e.currentTarget.value})} placeholder="例如：项目组，请勿填写密钥" />
+          <Group gap="xs">
+            <Button size="xs" variant="light" onClick={() => changePreference(p.id, {pinned:!preferences[p.id]?.pinned})}>
+              {preferences[p.id]?.pinned ? "取消置顶" : "置顶"}
+            </Button>
             <Button className="chatgpt-profile-action chatgpt-profile-action-danger" size="sm" variant="light" color="red" leftSection={<IconX size={15} />}
               onClick={() => setDeleting(p)}>删除</Button>
-        </div>
+          </Group>
         {p.api?.active && <div className="chatgpt-profile-compatibility" data-enabled={p.api.compatibilityEnabled ? "true" : "false"}>
           <Switch color="teal" label="兼容模式" description={<><span>对话一直无回复时可尝试开启。开启后，此实例暂时不能上网查资料。</span><span>不懂就不要开启。</span></>}
             checked={!!p.api.compatibilityEnabled}
             disabled={p.status !== "stopped" || pending(`compatibility:${p.id}`)}
             onChange={event => setCompatibility(p, event.currentTarget.checked)} />
         </div>}
+        </details>
         {p.issue && <Alert className="chatgpt-profile-issue" color="red">{p.issue}</Alert>}
       </div>; })}
       </div>
@@ -329,9 +414,13 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
       <div className="chatgpt-loading-preview" aria-hidden="true">
         {[0, 1, 2].map(index => <div className="chatgpt-loading-card" key={index}><span /><div><i /><i /></div></div>)}
       </div>
-    </div> : profiles.length > 0 && <>
-      <ChatGptPanelHistory state={state} active={active} initialCopy={initialCopy} coordinate={coordinate} />
-    </>}
+    </div> : profiles.length > 0 && historyVisited && <div hidden={!historyOpen} ref={historyRef}>
+      <Group justify="space-between" mb="sm">
+        <Title order={4}>接续工作</Title>
+        <Button size="xs" variant="subtle" disabled={historyBusy} onClick={() => setHistoryOpen(false)}>返回实例列表</Button>
+      </Group>
+      <ChatGptPanelHistory onBusyChange={setHistoryBusy} state={state} active={active && historyOpen} initialCopy={initialCopy} coordinate={coordinate} />
+    </div>}
 
     <Modal opened={active && creating} onClose={() => { if (!pending("save")) setCreating(false); }} title="创建 ChatGPT 实例" centered>
       <Stack>
@@ -352,7 +441,7 @@ export default function ChatGptPanel({ active = true }: { active?: boolean }) {
         {apiModelsError && <Alert color="orange">{apiModelsError}</Alert>}
         {apiModelsError && <Button variant="subtle" size="xs" disabled={apiModelsLoading} onClick={() => setApiRefreshSequence(current => current + 1)}>重新读取模型</Button>}
         {apiModelsError && /HTTP (404|405|501)|格式无效|未返回 OpenAI|没有返回可用模型/.test(apiModelsError) && <Button variant="subtle" size="xs" onClick={() => { if (apiManualModel) setApiRefreshSequence(current => current + 1); setApiManualModel(current => !current); setApiModel(""); }}>{apiManualModel ? "返回自动读取" : "网关不提供模型列表？手动填写"}</Button>}
-        {apiModels.length > 0 && <Text size="xs" c="dimmed">已读取 {apiModels.length} 个模型并写入该实例的模型目录。官方客户端的模型菜单可能需要先有 ChatGPT 账号登录记录；若菜单没有显示，可关闭实例后在这里更换默认模型。</Text>}
+        {apiModels.length > 0 && <Text size="xs" c="dimmed">已读取 {apiModels.length} 个模型。保存并启用后才会写入该实例的模型目录。官方客户端的模型菜单可能需要先有 ChatGPT 账号登录记录；若菜单没有显示，可关闭实例后在这里更换默认模型。</Text>}
         <Text size="xs" c="dimmed">地址通常以 /v1 结尾。默认直连需要 Responses API；仅支持 Anthropic Messages 的网关可在保存后开启卡片上的兼容模式。若网关不提供 /models，可手动填写模型 ID。API Key 保存在该实例的本地配置中，不会显示在面板里。</Text>
         {profiles.find(p => p.id === apiConfigId)?.status !== "stopped" && <Alert color="orange">请先关闭实例，再修改登录方式。重新启动后配置才会生效。</Alert>}
         <Group justify="space-between">

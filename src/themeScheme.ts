@@ -73,36 +73,6 @@ export function readStoredScheme(storage: ThemeStorage): Scheme {
   }
 }
 
-const LUNAR_FESTIVALS = new Map<string, Scheme>([
-  ["1-1", "spring"],
-  ["1-15", "lantern"],
-  ["5-5", "dragonboat"],
-  ["8-15", "midautumn"],
-]);
-
-/** 返回日期对应的中国节日主题；国庆按公历，其余按中国农历。 */
-export function festivalSchemeForDate(date: Date): Scheme | null {
-  if (date.getMonth() === 9 && date.getDate() === 1) return "national";
-
-  try {
-    const parts = new Intl.DateTimeFormat("zh-CN-u-ca-chinese", {
-      month: "numeric",
-      day: "numeric",
-    }).formatToParts(date);
-    const month = Number(parts.find((part) => part.type === "month")?.value);
-    const day = Number(parts.find((part) => part.type === "day")?.value);
-    return LUNAR_FESTIVALS.get(`${month}-${day}`) ?? null;
-  } catch {
-    // 极少数缺少 Chinese Calendar 的运行环境仍可正常使用手动主题。
-    return null;
-  }
-}
-
-/** 节日当天优先展示节日主题，但不覆盖用户持久化的日常偏好。 */
-export function readInitialScheme(storage: ThemeStorage, date = new Date()): Scheme {
-  return festivalSchemeForDate(date) ?? readStoredScheme(storage);
-}
-
 export function storeScheme(storage: ThemeStorage, scheme: Scheme): void {
   try {
     storage.setItem(THEME_SCHEME_STORAGE_KEY, scheme);

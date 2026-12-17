@@ -106,7 +106,7 @@ describe("扩展中心的导航与资源管理", () => {
   afterEach(() => { act(() => renderer.unmount()); vi.unstubAllGlobals(); });
 
   it("自动导入可以关闭，并保留手动导入入口", async () => {
-    const autoImport = switches().find((node) => node.props["aria-label"] === "自动发现新增 Skill")!;
+    const autoImport = switches().find((node) => node.props["aria-label"] === "自动导入 Skills 与 Agents")!;
     await act(async () => { await autoImport.props.onChange({ currentTarget: { checked: false } }); });
     expect(api.setResourceAutoImport).toHaveBeenCalledWith(false);
     expect(renderer.root.findAllByType(Button).some((button) => textOf(button.props.children) === "查找并导入")).toBe(true);

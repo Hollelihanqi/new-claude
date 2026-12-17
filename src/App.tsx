@@ -1,4 +1,5 @@
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
+import { groups, initialView, parentView, subpages, VIEW_KEY, type ViewId } from "./navigation";
 import { browserStorage } from "./safeStorage";
 import {
   Box,
@@ -14,9 +15,7 @@ import {
   IconCircleCheck,
   IconAlertTriangle,
   IconChevronRight,
-  IconServerCog,
   IconStack2,
-  IconStethoscope,
   IconSettings,
   IconHelpCircle,
   IconBrandOpenai,
@@ -60,33 +59,13 @@ const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
 const WorkBuddyPanel = lazy(() => import("./components/WorkBuddyPanel"));
 const ChatGptPanel = lazy(() => import("./components/ChatGptPanel"));
 
-type ViewId = "environment" | "workbuddy" | "chatgpt" | "mcp" | "extensions" | "insights" | "diagnostics" | "settings" | "guide";
+const PluginManager = lazy(() => import("./components/PluginManager"));
 
 const USAGE_AUTO_KEY = "cc-usage-auto-refresh";
 const USAGE_AUTO_CHOICES = USAGE_AUTO_OPTIONS.map((o) => o.value);
 
-const NAV: { id: ViewId; label: string; desc: string; icon: typeof IconLayoutDashboard }[] = [
-  { id: "environment", label: "环境", desc: "环境、网关与模型", icon: IconLayoutDashboard },
-  { id: "insights", label: "洞察", desc: "用量、模型与趋势", icon: IconChartLine },
-  { id: "workbuddy", label: "WorkBuddy", desc: "公司网关模型", icon: IconBrandOpenai },
-  { id: "chatgpt", label: "ChatGPT 多开", desc: "独立账号与工作接续", icon: IconBrandOpenai },
-  { id: "mcp", label: "MCP 服务", desc: "配置、作用域与测试", icon: IconServerCog },
-  { id: "extensions", label: "扩展", desc: "Skills、Plugins 与 Agents", icon: IconStack2 },
-  { id: "diagnostics", label: "诊断", desc: "检查、日志与修复", icon: IconStethoscope },
-  { id: "settings", label: "设置", desc: "更新、证书与安全", icon: IconSettings },
-];
-
-const VIEW_TITLES: Record<ViewId, string> = {
-  environment: "环境管理",
-  workbuddy: "WorkBuddy 模型",
-  chatgpt: "ChatGPT 多开",
-  mcp: "MCP 服务管理",
-  extensions: "扩展中心",
-  insights: "用量洞察",
-  diagnostics: "诊断中心",
-  settings: "系统设置",
-  guide: "使用帮助",
-};
+const ICONS = { environment: IconLayoutDashboard, chatgpt: IconBrandOpenai, extensions: IconStack2, insights: IconChartLine, settings: IconSettings };
+const NAV = (Object.keys(groups) as Array<keyof typeof groups>).map(id => ({ id, ...groups[id], icon: ICONS[id] }));
 
 function BrandGlyph() {
   return (
@@ -110,11 +89,11 @@ function SideNav({
     <nav className="side-nav">
       {NAV.map((it) => {
         const Icon = it.icon;
-        const active = value === it.id;
+        const active = parentView(value) === it.id;
         return (
           <button key={it.id} onClick={() => onChange(it.id)} className={`side-nav-item ${active ? "active" : ""}`}>
             <span className="side-nav-icon"><Icon size={19} stroke={1.8} /></span>
-            <span className="side-nav-copy"><strong>{it.label}</strong><small>{it.desc}</small></span>
+            <span className="side-nav-copy"><strong>{it.label}</strong><small>{it.hint}</small></span>
             {active && <IconChevronRight size={15} />}
           </button>
         );
@@ -135,7 +114,7 @@ function EnvironmentStatus({ env }: { env: EnvInfo | null }) {
   return (
     <div className={`env-status ${env.claude_found ? "ready" : "warning"}`}>
       {env.claude_found ? <IconCircleCheck size={17} /> : <IconAlertTriangle size={17} />}
-      <div><strong>{env.claude_found ? "环境运行正常" : "环境需要处理"}</strong><span>{subtitle}</span></div>
+      <div><strong>{env.claude_found ? "Claude CLI 已识别" : "Claude CLI 需处理"}</strong><span>{subtitle}</span></div>
     </div>
   );
 }
@@ -176,8 +155,12 @@ export default function App({
 }) {
   const [env, setEnv] = useState<EnvInfo | null>(null);
   const [err, setErr] = useState("");
-  const [view, setView] = useState<ViewId>("environment");
-  const [extensionNavigationHost, setExtensionNavigationHost] = useState<HTMLDivElement | null>(null);
+  const [view, setView] = useState<ViewId>(initialView);
+  const parent = parentView(view);
+  const pages = parent === "extensions" || parent === "settings" ? subpages[parent] : null;
+  useEffect(() => {
+    if (view !== "guide") browserStorage.setItem(VIEW_KEY, view);
+  }, [view]);
   const [upd, setUpd] = useState<{ obj?: Update }>({});
   const [appVersion, setAppVersion] = useState("");
   const [usageData, setUsageData] = useState<UsageStats | null>(null);
@@ -268,13 +251,13 @@ export default function App({
       .then((profiles) => setUsageProfiles((profiles || []).map((profile) => profile.name)))
       .catch((e) => setUsageErr(String(e)));
   }, []);
+  useEffect(() => { void refreshEnv(); }, [refreshEnv]);
+  const previousView = useRef(view);
   useEffect(() => {
-    void refreshEnv();
-    void refreshUsageProfiles();
-  }, [refreshEnv, refreshUsageProfiles]);
-  useEffect(() => {
-    if (view === "settings") void refreshEnv();
-  }, [view, refreshEnv]);
+    if (view === "settings" && previousView.current !== view) void refreshEnv();
+    if (view === "insights") void refreshUsageProfiles();
+    previousView.current = view;
+  }, [view, refreshEnv, refreshUsageProfiles]);
 
   const chooseClaudeExecutable = async () => {
     try {
@@ -317,7 +300,7 @@ export default function App({
         notifications.show({
           color: "orange",
           title: "环境同步未完成",
-          message: `${String(outcome.error)}。可打开右上角「健康检查」查看原因，修复后重启应用。`,
+          message: `${String(outcome.error)}。请到「设置 → 诊断与修复」查看原因。`,
           autoClose: false,
         });
       }
@@ -325,28 +308,35 @@ export default function App({
     return () => { alive = false; };
   }, []);
 
-  // silent=true 时不亮加载态（自动刷新在后台悄悄换数据，不闪按钮 spinner）；
-  // 用 ref 防重入：上一次扫描没回来之前，后续触发直接丢弃。
-  const usageInflight = useRef(false);
-  const loadUsage = useCallback((silent = false) => {
-    if (usageInflight.current) return;
-    usageInflight.current = true;
-    if (!silent) {
-      setUsageBusy(true);
-      setUsageErr("");
-    }
-    api.usageStats()
-      .then((d) => {
-        setUsageData(d);
+  // 今日摘要与完整统计分开。快速切换页面时只接受最后一个请求。
+  const [today, setToday] = useState<UsageStats | null>(null);
+  const usageGeneration = useRef(0);
+  const usageInFlight = useRef<"summary" | "full" | null>(null);
+  const loadUsage = useCallback((silent = false, summary = false) => {
+    if (usageInFlight.current === "full" || (summary && usageInFlight.current)) return;
+    usageInFlight.current = summary ? "summary" : "full";
+    const request = ++usageGeneration.current;
+    if (!silent) setUsageBusy(true);
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    api.usageStats(summary ? Math.floor(midnight.getTime() / 1000) : undefined)
+      .then(data => {
+        if (request !== usageGeneration.current) return;
+        setToday(data);
+        if (!summary) setUsageData(data);
         setUsageErr("");
       })
-      .catch((e) => setUsageErr(String(e)))
+      .catch(e => {
+        if (request !== usageGeneration.current) return;
+        if (summary) setToday(null);
+        setUsageErr(String(e));
+      })
       .finally(() => {
-        usageInflight.current = false;
-        if (!silent) setUsageBusy(false);
+        if (request !== usageGeneration.current) return;
+        usageInFlight.current = null;
+        setUsageBusy(false);
       });
   }, []);
-  // 自动刷新间隔（秒），0 表示关闭；在用量页可改，选择记进 localStorage。
   const [usageAuto, setUsageAuto] = useState(() => {
     const v = parseInt(browserStorage.getItem(USAGE_AUTO_KEY) || "", 10);
     return USAGE_AUTO_CHOICES.includes(v) ? v : 30;
@@ -355,12 +345,18 @@ export default function App({
     setUsageAuto(sec);
     browserStorage.setItem(USAGE_AUTO_KEY, String(sec));
   }, []);
-  // 后端按文件 mtime/size 缓存解析结果，只有首次是全量扫描，之后仅重读有变动的
-  // 活跃会话文件。因此启动即后台预扫一次（首次进用量页立刻有数据），
-  // 停留在用量页期间按所选间隔静默刷新；手动「刷新」按钮保留，随时可立即重扫。
   useEffect(() => {
-    loadUsage(true);
-  }, [loadUsage]);
+    if (view !== "environment") return;
+    const refresh = () => loadUsage(true, true);
+    const timer = setTimeout(refresh, 100);
+    const interval = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 60_000);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
+  }, [view, loadUsage, configRefreshRevision]);
   useEffect(() => {
     if (view !== "insights") return;
     loadUsage(true);
@@ -398,18 +394,21 @@ export default function App({
       </aside>
 
       <main className="app-main">
-        <header className={`app-header ${view === "extensions" ? "extensions-app-header" : ""}`}>
+        <header className="app-header">
           <div>
-            <Text className="page-kicker">{view === "chatgpt" ? "CHATGPT PROFILES" : view === "workbuddy" ? "WORKBUDDY GATEWAY" : "CLAUDE ENVIRONMENT"}</Text>
-            <Text className="page-title">{VIEW_TITLES[view]}</Text>
+            <Text className="page-kicker">PathMux</Text>
+            <Text className="page-title">{parent === "guide" ? "使用帮助" : groups[parent].label}</Text>
           </div>
           <div className="app-header-actions">
             <ColorSchemeControl value={colorScheme} onChange={setColorScheme} />
-            {view !== "workbuddy" && view !== "chatgpt" && <EnvironmentStatus env={env} />}
-            {view === "extensions" && <div ref={setExtensionNavigationHost} className="extension-header-navigation" />}
+            {view === "environment" && <EnvironmentStatus env={env} />}
           </div>
         </header>
 
+        {pages && <nav className="workspace-tabs" aria-label="分区导航">
+          {Object.entries(pages).map(([key, label]) => <button type="button" key={key}
+            aria-current={view === key ? "page" : undefined} onClick={() => setView(key as ViewId)}>{label}</button>)}
+        </nav>}
         <section className="app-content">
           {err && (
             <Alert
@@ -471,22 +470,24 @@ export default function App({
             </Alert>
           )}
           <Box className="view-stage">
-            <PersistentPage active={view === "environment"} warmupDelay={0}>
+            <PersistentPage active={view === "environment"}>
               <ConfigPanel
                 refreshRevision={configRefreshRevision}
                 onChanged={() => {
                   void refreshEnv();
-                  void refreshUsageProfiles();
+                  loadUsage(true, true);
                 }}
                 env={env}
-                usageData={usageData}
+                usageData={today}
               />
             </PersistentPage>
-            <PersistentPage active={view === "workbuddy"} warmupDelay={700}><WorkBuddyPanel active={view === "workbuddy"} /></PersistentPage>
-            <PersistentPage active={view === "chatgpt"} warmupDelay={900}><ChatGptPanel active={view === "chatgpt"} /></PersistentPage>
-            <PersistentPage active={view === "mcp"} warmupDelay={1100}><McpPanel /></PersistentPage>
-            <PersistentPage active={view === "extensions"} warmupDelay={1500}><ExtensionsPanel navigationHost={extensionNavigationHost} /></PersistentPage>
-            <PersistentPage active={view === "insights"} warmupDelay={1900} fallback={<div className="view-scroll insights-scroll"><UsageLoading /></div>}>
+            <PersistentPage active={view === "workbuddy"}><WorkBuddyPanel active={view === "workbuddy"} /></PersistentPage>
+            <PersistentPage active={view === "chatgpt"}><ChatGptPanel active={view === "chatgpt"} /></PersistentPage>
+            <PersistentPage active={view === "mcp"}><McpPanel /></PersistentPage>
+            <PersistentPage active={view === "extensions"}><ExtensionsPanel /></PersistentPage>
+            <PersistentPage active={view === "agents"}><ExtensionsPanel kind="agents" /></PersistentPage>
+            <PersistentPage active={view === "plugins"}><div className="view-scroll extensions-scroll"><PluginManager /></div></PersistentPage>
+            <PersistentPage active={view === "insights"} fallback={<div className="view-scroll insights-scroll"><UsageLoading /></div>}>
               <div className="view-scroll insights-scroll">
                 <UsagePanel
                   data={usageData}
@@ -499,9 +500,23 @@ export default function App({
                 />
               </div>
             </PersistentPage>
-            <PersistentPage active={view === "diagnostics"} warmupDelay={2300}><DiagnosticsPanel /></PersistentPage>
-            <PersistentPage active={view === "settings"} warmupDelay={2700}><SettingsPanel env={env} scheme={scheme} setScheme={setScheme} followsSystemColorScheme={followsSystemColorScheme} setFollowsSystemColorScheme={setFollowsSystemColorScheme} appVersion={appVersion} onCheckUpdate={() => checkUpdate(true)} onEnvironmentChanged={refreshEnv} /></PersistentPage>
-            <PersistentPage active={view === "guide"} warmupDelay={3100}>
+            <PersistentPage active={view === "diagnostics"}><DiagnosticsPanel /></PersistentPage>
+            <PersistentPage active={view === "settings"}>
+              <SettingsPanel
+                env={env}
+                scheme={scheme}
+                setScheme={setScheme}
+                followsSystemColorScheme={followsSystemColorScheme}
+                setFollowsSystemColorScheme={setFollowsSystemColorScheme}
+                appVersion={appVersion}
+                onCheckUpdate={() => checkUpdate(true)}
+                onEnvironmentChanged={() => {
+                  void refreshEnv();
+                  setConfigRefreshRevision(revision => revision + 1);
+                }}
+              />
+            </PersistentPage>
+            <PersistentPage active={view === "guide"}>
               <div className="view-scroll guide-scroll">
                 <GuidePanel env={env} />
               </div>

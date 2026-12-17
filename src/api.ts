@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export interface QuotaWindow { remaining: number; minutes: number | null; resetsAt: number | null }
+
 export interface ChatGptProfile {
   id: string;
   name: string;
@@ -77,6 +79,12 @@ export type ChatGptAction = "launch" | "focus" | "stop" | "cleanup" | "delete";
 // 与 src-tauri 里的 #[tauri::command] 及 serde 结构一一对应
 
 /** Profile（serde rename_all = camelCase） */
+export interface RestorePreview {
+  revision: string;
+  additions: Profile[];
+  skipped: string[];
+}
+
 export interface Profile {
   name: string;
   type: "router" | "account";
@@ -323,11 +331,20 @@ export interface PluginEnvState {
   reason: string;
   installed?: boolean;
   version?: string;
+  pathIssue?: string | null;
   storageIndependent?: boolean;
   excluded?: boolean;
 }
 
 /** 插件启用状态总览的一行 */
+export interface PluginVersionCheck {
+  env: string;
+  plugin: string;
+  current: string | null;
+  latest: string | null;
+  status: string;
+}
+
 export interface PluginRow {
   name: string;
   /** 共享库里的值（null = 共享库里没有这一条） */
@@ -336,6 +353,7 @@ export interface PluginRow {
   defaultClaude?: boolean | null;
   defaultInstalled?: boolean;
   defaultVersion?: string;
+  defaultPathIssue?: string | null;
   envs: PluginEnvState[];
 }
 
@@ -590,17 +608,6 @@ export interface WorkBuddyState {
   warnings: string[];
 }
 
-export interface WorkBuddyModelInput extends Omit<WorkBuddyModel, "hasApiKey" | "usesGlobalKey"> {
-  apiKey?: string;
-  useGlobalKey: boolean;
-}
-
-export interface WorkBuddyTestResult {
-  ok: boolean;
-  statusCode: number;
-  detail: string;
-}
-
 export interface WorkBuddyCertificateStatus {
   state: "checking" | "trusted" | "untrusted" | "notRequired" | "unreachable";
   detail: string;
@@ -616,6 +623,8 @@ export const api = {
   chatGptPending: (targetId: string): Promise<ChatGptPending[]> => invoke("chatgpt_pending", { targetId }),
   chatGptRecover: (targetId: string, key: string, discard: boolean): Promise<ChatGptTransferResult> => invoke("chatgpt_recover", { targetId, key, discard }),
   chatGptOpenThread: (targetId: string, threadId: string): Promise<ChatGptState> => invoke("chatgpt_open_thread", { targetId, threadId }),
+  chatGptUnfinishedTargets: (): Promise<string[]> => invoke("chatgpt_unfinished_targets"),
+  chatGptQuota: (id: string): Promise<QuotaWindow[]> => invoke("chatgpt_quota", {id}),
   chatGptDiagnose: (id: string): Promise<{ healthy: boolean; details: string[] }> => invoke("chatgpt_diagnose", { id }),
   chatGptState: (): Promise<ChatGptState> => invoke("chatgpt_state"),
   chatGptOpenPrimary: (): Promise<void> => invoke("chatgpt_open_primary"),
@@ -635,9 +644,10 @@ export const api = {
   listProfiles: (): Promise<Profile[]> => invoke("list_profiles"),
   saveProfile: (
     profile: Omit<Profile, "hasToken" | "tokenEnc">,
-    token: string | null
+    token: string | null,
+    editing: string | null
   ): Promise<string> =>
-    invoke("save_profile", { profile, token: token || null }),
+    invoke("save_profile", { profile, token: token || null, editing }),
   deleteProfile: (name: string): Promise<string> =>
     invoke("delete_profile", { name }),
   // 刷新终端集成，并把共享 Skills / Agents / MCP 单向分发到受管理环境
@@ -692,6 +702,7 @@ export const api = {
   cleanupDeadProjectEntries: (): Promise<McpCleanupResult> =>
     invoke("cleanup_dead_project_entries"),
   /** 插件启用状态总览（扩展 → Plugins） */
+  checkPluginVersions: (plugin: string): Promise<PluginVersionCheck[]> => invoke("check_plugin_versions", { plugin }),
   pluginsOverview: (): Promise<PluginRow[]> => invoke("plugins_overview"),
   /** 通过 Claude Code 官方命令撤销该环境的独立设置，再恢复共享策略 */
   restorePluginInheritance: (env: string, name: string): Promise<string> =>
@@ -722,6 +733,8 @@ export const api = {
     invoke("apply_mcp_target_sync", { request }),
   disableMcpTarget: (request: McpTargetDisableRequest): Promise<McpState> =>
     invoke("disable_mcp_target", { request }),
+  restoreConfig: (path: string, revision?: string): Promise<RestorePreview> =>
+    invoke("restore_config", { path, revision }),
   backupConfig: (): Promise<string> => invoke("backup_config"),
   recentSyncLog: (): Promise<string[]> => invoke("recent_sync_log"),
   // 兼容入口：作用于**全部网关环境**（保留给不指定目标的调用方）
@@ -736,7 +749,7 @@ export const api = {
     invoke("detect_models", { env, baseUrl, token }),
   detectModelsFor: (name: string): Promise<string[]> =>
     invoke("detect_models_for", { name }),
-  usageStats: (): Promise<UsageStats> => invoke("usage_stats"),
+  usageStats: (since?: number): Promise<UsageStats> => invoke("usage_stats", { since }),
   // 独立环境的 settings.json：开关与手动编辑共用同一份读写
   readInstanceSettings: (name: string): Promise<InstanceSettings> =>
     invoke("read_instance_settings", { name }),
@@ -769,15 +782,6 @@ export const api = {
   workBuddyState: (): Promise<WorkBuddyState> => invoke("workbuddy_state"),
   setWorkBuddyExecutable: (path: string): Promise<WorkBuddyState> =>
     invoke("set_workbuddy_executable", { path }),
-  saveWorkBuddyGateway: (
-    url: string,
-    apiKey: string | undefined,
-    expectedRevision: string,
-    expectedModelsRevision: string
-  ): Promise<WorkBuddyState> =>
-    invoke("save_workbuddy_gateway", {
-      request: { url, apiKey: apiKey || null, expectedRevision, expectedModelsRevision },
-    }),
   saveWorkBuddyOrganization: (
     id: string | undefined,
     name: string,
@@ -822,37 +826,10 @@ export const api = {
       },
     }),
   importWorkBuddyCa: (path: string): Promise<string> => invoke("import_workbuddy_ca", { path }),
-  listWorkBuddyModels: (id: string | undefined, url: string, apiKey: string | undefined): Promise<string[]> =>
-    invoke("list_workbuddy_models", { request: { id: id || null, url, apiKey: apiKey || null } }),
   listWorkBuddyOrganizationModels: (id: string): Promise<string[]> =>
     invoke("list_workbuddy_organization_models", { id }),
   checkWorkBuddyCertificate: (url: string): Promise<WorkBuddyCertificateStatus> =>
     invoke("check_workbuddy_certificate", { url }),
-  saveWorkBuddyModel: (
-    model: WorkBuddyModelInput,
-    previousId: string | undefined,
-    expectedRevision: string
-  ): Promise<WorkBuddyState> =>
-    invoke("save_workbuddy_model", {
-      request: { model, previousId, expectedRevision },
-    }),
-  deleteWorkBuddyModel: (
-    id: string,
-    expectedRevision: string
-  ): Promise<WorkBuddyState> =>
-    invoke("delete_workbuddy_model", {
-      request: { id, expectedRevision },
-    }),
-  testWorkBuddyModel: (
-    id: string,
-    url: string,
-    apiKey: string | undefined,
-    useCustomProtocol: boolean,
-    useGlobalKey: boolean
-  ): Promise<WorkBuddyTestResult> =>
-    invoke("test_workbuddy_model", {
-      request: { id, url, apiKey: apiKey || null, useCustomProtocol, useGlobalKey },
-    }),
   // 返回启动结果说明：CA 若未能写进 WorkBuddy 安装目录（权限不足），会在这里带出提示
   launchWorkBuddy: (): Promise<string> => invoke("launch_workbuddy"),
 };

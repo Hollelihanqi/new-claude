@@ -9,7 +9,7 @@ import { api, type ChatGptState, type ChatGptHistory, type ChatGptJob } from "..
 vi.mock("@mantine/core", () => Object.fromEntries(["Alert", "Badge", "Button", "Card", "Checkbox", "Collapse", "Group", "Modal", "PasswordInput", "Select", "SimpleGrid", "Stack", "Switch", "Text", "TextInput", "Title", "Tooltip"].map(name => [name, name.toLowerCase()])));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("./RiskConfirm", () => ({ default: "risk-confirm" }));
-vi.mock("../api", () => ({ api: Object.fromEntries(["chatGptConversation", "chatGptPreview", "chatGptPreviewMany", "chatGptPending", "chatGptBatchList", "chatGptBatchCreate", "chatGptBatchStep", "chatGptRecover", "chatGptOpenThread", "chatGptState", "chatGptOpenPrimary", "chatGptHistory", "chatGptTransfer", "chatGptProfileAction", "chatGptCreateProfile", "chatGptSetInstallation", "chatGptDiagnose", "chatGptSaveApiConfig", "chatGptDiscoverApiModels", "chatGptUseAccountLogin", "chatGptSetApiCompatibility"].map(name => [name, vi.fn()])) }));
+vi.mock("../api", () => ({ api: Object.fromEntries(["chatGptUnfinishedTargets", "chatGptQuota", "chatGptConversation", "chatGptPreview", "chatGptPreviewMany", "chatGptPending", "chatGptBatchList", "chatGptBatchCreate", "chatGptBatchStep", "chatGptRecover", "chatGptOpenThread", "chatGptState", "chatGptOpenPrimary", "chatGptHistory", "chatGptTransfer", "chatGptProfileAction", "chatGptCreateProfile", "chatGptSetInstallation", "chatGptDiagnose", "chatGptSaveApiConfig", "chatGptDiscoverApiModels", "chatGptUseAccountLogin", "chatGptSetApiCompatibility"].map(name => [name, vi.fn()])) }));
 const state: ChatGptState = {
   installation: { path: "test-app", version: "test", compatible: true, detail: "test", cli: "test-cli" }, installationIssue: null,
   profiles: ["a", "b"].map(id => ({ id, name: id, createdAt: 1, directory: id, status: "stopped", pid: null, issue: null })),
@@ -18,13 +18,45 @@ const state: ChatGptState = {
 const history: ChatGptHistory = { warnings: [], complete: true, items: [{ key: "record", threadId: "thread", title: "Current record", workspace: "/project", revision: "v1", bytes: 10, modifiedAt: 1, transferable: true, detail: "Ready" }] };
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 let renderer: ReactTestRenderer;
-beforeEach(() => { vi.resetAllMocks(); vi.mocked(api.chatGptPreviewMany).mockImplementation(requests => Promise.all(requests.map(request => api.chatGptPreview(request)))); vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.mocked(api.chatGptState).mockResolvedValue(state); vi.mocked(api.chatGptHistory).mockResolvedValue(history); vi.mocked(api.chatGptConversation).mockResolvedValue({ key: "record", title: "Current record", workspace: "/project", threadId: "thread", modifiedAt: 1, messages: [{ role: "user", text: "Real question", timestamp: null }, { role: "assistant", text: "Real answer", timestamp: null }], truncated: false }); vi.mocked(api.chatGptPending).mockResolvedValue([]); vi.mocked(api.chatGptBatchList).mockResolvedValue([]); vi.mocked(api.chatGptDiagnose).mockResolvedValue({ healthy: true, details: ["目录正常", "服务正常", "已登录"] }); vi.mocked(api.chatGptPreview).mockImplementation(async request => ({ key: request.key, title: "Current record", bytes: 10, images: 0, workspace: "/project", fingerprint: "hash" })); });
+beforeEach(() => { vi.resetAllMocks(); vi.mocked(api.chatGptUnfinishedTargets).mockResolvedValue([]); vi.mocked(api.chatGptPreviewMany).mockImplementation(requests => Promise.all(requests.map(request => api.chatGptPreview(request)))); vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.mocked(api.chatGptState).mockResolvedValue(state); vi.mocked(api.chatGptHistory).mockResolvedValue(history); vi.mocked(api.chatGptConversation).mockResolvedValue({ key: "record", title: "Current record", workspace: "/project", threadId: "thread", modifiedAt: 1, messages: [{ role: "user", text: "Real question", timestamp: null }, { role: "assistant", text: "Real answer", timestamp: null }], truncated: false }); vi.mocked(api.chatGptPending).mockResolvedValue([]); vi.mocked(api.chatGptBatchList).mockResolvedValue([]); vi.mocked(api.chatGptDiagnose).mockResolvedValue({ healthy: true, details: ["目录正常", "服务正常", "已登录"] }); vi.mocked(api.chatGptPreview).mockImplementation(async request => ({ key: request.key, title: "Current record", bytes: 10, images: 0, workspace: "/project", fingerprint: "hash" })); });
 afterEach(() => { if (renderer) act(() => renderer.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const button = (label: string) => renderer.root.findAllByType(Button).find(b => String(b.props.children).includes(label))!;
 const select = (label: string) => renderer.root.findAllByType(Select).find(s => s.props.label === label)!;
 
+it("首次只取未完成任务提醒，用户展开后才读取目标队列", async () => {
+  vi.mocked(api.chatGptUnfinishedTargets).mockResolvedValue(["b"]);
+  await act(async () => { renderer = create(<ChatGptPanel />); });
+  expect(api.chatGptHistory).not.toHaveBeenCalled();
+  expect(api.chatGptConversation).not.toHaveBeenCalled();
+  expect(api.chatGptBatchList).not.toHaveBeenCalled();
+  expect(api.chatGptQuota).not.toHaveBeenCalled();
+  const queue = renderer.root.findAllByType(Button).find(b => b.children.includes("查看 ") && b.children.includes("b"))!;
+  await act(async () => { queue.props.onClick(); });
+  expect(api.chatGptBatchList).toHaveBeenCalledWith("b");
+  await act(async () => { button("返回实例列表").props.onClick(); });
+  expect(api.chatGptUnfinishedTargets).toHaveBeenCalledTimes(2);
+});
+
+it("按需查询当前登录实例的额度，切换账号后清除旧结果", async () => {
+  const logged = (email: string): ChatGptState => ({ ...state, profiles: [
+    { ...state.profiles[0], account: { status: "chatgpt", email, name: "test" } }, state.profiles[1],
+  ] });
+  vi.mocked(api.chatGptState).mockResolvedValue(logged("first@example.com"));
+  vi.mocked(api.chatGptQuota).mockResolvedValue([{ remaining: 78, minutes: 300, resetsAt: null }]);
+  await act(async () => { renderer = create(<ChatGptPanel />); });
+  expect(api.chatGptQuota).not.toHaveBeenCalled();
+  await act(async () => { await button("查询 Codex 额度").props.onClick(); });
+  expect(api.chatGptQuota).toHaveBeenCalledWith("a");
+  const remaining = () => renderer.root.findAll(node => node.children.includes("剩余 78%"));
+  expect(remaining()).toHaveLength(1);
+  vi.mocked(api.chatGptState).mockResolvedValue(logged("second@example.com"));
+  await act(async () => { button("刷新").props.onClick(); });
+  expect(remaining()).toHaveLength(0);
+});
+
 it("previews real messages without choosing a target or starting a transfer", async () => {
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   expect(api.chatGptConversation).toHaveBeenCalledWith("a", "record", "v1");
   expect(renderer.root.findAllByProps({ className: "chatgpt-message-text" }).map(node => node.props.children)).toEqual(["Real question", "Real answer"]);
@@ -39,6 +71,7 @@ it("keeps preview focus separate from checked conversations and searches questio
   vi.mocked(api.chatGptHistory).mockResolvedValue({ ...history, items: [history.items[0], { ...history.items[0], key: "second", title: "Another", summary: "验证码交互", revision: "v2" }] });
   vi.mocked(api.chatGptConversation).mockImplementation(async (_source, key) => ({ key, title: key, workspace: "/project", threadId: key, modifiedAt: 1, messages: [{ role: "user", text: key, timestamp: null }], truncated: false }));
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   await act(async () => { renderer.root.findAllByProps({ className: "chatgpt-conversation-select" })[1].props.onClick(); });
   expect(api.chatGptConversation).toHaveBeenLastCalledWith("a", "second", "v2");
@@ -54,6 +87,7 @@ it("does not replace the selected conversation with a late preview from another 
   const late = deferred<Awaited<ReturnType<typeof api.chatGptConversation>>>();
   vi.mocked(api.chatGptConversation).mockReturnValueOnce(late.promise).mockResolvedValue({ key: "record", title: "B", workspace: "/project", threadId: "b", modifiedAt: 1, messages: [{ role: "user", text: "B question", timestamp: null }], truncated: false });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   await act(async () => { select("来源实例").props.onChange("b"); });
   await act(async () => { late.resolve({ key: "record", title: "A", workspace: "/project", threadId: "a", modifiedAt: 1, messages: [{ role: "user", text: "STALE", timestamp: null }], truncated: false }); });
@@ -65,6 +99,7 @@ it("copies without opening the target by default and preserves duplicate-click p
   vi.mocked(api.chatGptBatchCreate).mockResolvedValue(job);
   vi.mocked(api.chatGptBatchStep).mockResolvedValue({ ...job, outcomes: [{ key: "record", result: { targetThreadId: "copied", duplicate: false, detail: "done" }, error: null }] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => renderer.root.findAllByType(Checkbox).find(node => node.props["aria-label"]?.startsWith("选择会话："))!.props.onChange({ currentTarget: { checked: true } }));
   await act(async () => { button("复制所选会话").props.onClick(); });
@@ -79,6 +114,7 @@ it("shows the real copy interruption instead of a generic pause message", async 
   vi.mocked(api.chatGptBatchCreate).mockResolvedValue(job);
   vi.mocked(api.chatGptBatchStep).mockResolvedValue({ ...job, lastError: "复制未完成：客户端拒绝了该会话。快照已保留，请从恢复列表继续或撤回。" });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => renderer.root.findAllByType(Checkbox).find(node => node.props["aria-label"]?.startsWith("选择会话："))!.props.onChange({ currentTarget: { checked: true } }));
   await act(async () => { button("复制所选会话").props.onClick(); });
@@ -92,6 +128,7 @@ it("allows retrying failed read-only previews without changing copy selections",
   vi.mocked(api.chatGptConversation).mockRejectedValueOnce(new Error("会话已更新"))
     .mockResolvedValue({ key: "record", title: "Current record", workspace: "/project", threadId: "thread", modifiedAt: 1, messages: [], truncated: false });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   expect(button("重试正文预览")).toBeTruthy();
   await act(async () => { button("重试正文预览").props.onClick(); });
@@ -102,6 +139,7 @@ it("allows retrying failed read-only previews without changing copy selections",
 it.each(["E:/项目/接续", "/Users/dev/项目/接续"])("keeps optional project relocation in advanced settings for %s", async workspace => {
   vi.mocked(open).mockResolvedValue(workspace);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   expect(renderer.root.findAllByType(TextInput).some(node => node.props.label === "接续项目目录（可选）")).toBe(false);
   act(() => button("更多设置").props.onClick());
@@ -119,6 +157,7 @@ it.each(["exe", "app"])("shows each account beside its instance name on the %s c
     { ...state.profiles[1], name: "小黄", status: "running", account: { status: "chatgpt", email: "yellow@example.com", name: "dreamtrain" } },
   ] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   const headings = renderer.root.findAllByProps({ className: "chatgpt-profile-heading" });
   expect(headings[0].findByProps({ className: "chatgpt-profile-name" }).props.children).toBe("可乐");
   expect(headings[0].findByProps({ className: "chatgpt-profile-account" }).props.children).toBe("kele · cola@example.com");
@@ -134,6 +173,7 @@ it.each([
 ] as const)("shows the saved account name and falls back to the email when it is missing", async (account, label) => {
   vi.mocked(api.chatGptState).mockResolvedValue({ ...state, profiles: [{ ...state.profiles[0], account }] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   expect(renderer.root.findByProps({ className: "chatgpt-profile-account" }).props.children).toBe(label);
 });
 
@@ -145,6 +185,7 @@ it.each([
 ] as const)("distinguishes account state %j without inferring identity from the instance name", async (account, label) => {
   vi.mocked(api.chatGptState).mockResolvedValue({ ...state, profiles: [{ ...state.profiles[0], account }] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   expect(renderer.root.findByProps({ className: "chatgpt-profile-account" }).props.children).toBe(label);
 });
 
@@ -342,6 +383,7 @@ it("checks profiles automatically without changing other buttons", async () => {
   const result = deferred<{ healthy: boolean; details: string[] }>();
   vi.mocked(api.chatGptDiagnose).mockReturnValueOnce(result.promise).mockResolvedValue({ healthy: true, details: ["目录正常", "服务正常", "已登录"] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   const profiles = renderer.root.findAllByProps({ className: "chatgpt-profile" });
   expect(renderer.root.findAllByType(Button).some(item => item.props.children === "检查隔离与账号")).toBe(false);
   expect(api.chatGptDiagnose).toHaveBeenCalledWith("a");
@@ -406,6 +448,7 @@ it("queues two profile actions while only their own buttons show progress", asyn
   const first = deferred<ChatGptState>();
   vi.mocked(api.chatGptProfileAction).mockReturnValueOnce(first.promise).mockResolvedValueOnce(state);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   const profiles = renderer.root.findAllByProps({ className: "chatgpt-profile" });
   act(() => {
     profiles[0].findAllByType(Button).find(item => item.props.children === "启动")!.props.onClick();
@@ -427,6 +470,7 @@ it("locks copy settings while the selected records are checked", async () => {
   const preview = deferred<Awaited<ReturnType<typeof api.chatGptPreview>>>();
   vi.mocked(api.chatGptPreview).mockReturnValue(preview.promise);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => renderer.root.findAllByType(Checkbox).find(node => node.props["aria-label"]?.startsWith("选择会话："))!.props.onChange({ currentTarget: { checked: true } }));
   await act(async () => { button("复制所选会话").props.onClick(); });
@@ -451,6 +495,7 @@ it("late history from the previous source cannot replace the selected source", a
   const first = deferred<ChatGptHistory>();
   vi.mocked(api.chatGptHistory).mockReturnValueOnce(first.promise).mockResolvedValueOnce(history);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   act(() => select("来源实例").props.onChange("a"));
   await act(async () => { select("来源实例").props.onChange("b"); });
   await act(async () => { first.resolve({ warnings: ["STALE"], complete: true, items: [] }); });
@@ -463,6 +508,7 @@ it("late history from the previous source cannot replace the selected source", a
 it("unsupported histories cannot be transferred", async () => {
   vi.mocked(api.chatGptHistory).mockResolvedValue({ ...history, items: [{ ...history.items[0], transferable: false }] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   act(() => select("目标实例").props.onChange("b"));
   expect(button("复制所选会话").props.disabled).toBe(true);
@@ -473,6 +519,7 @@ it("preview remains open and double clicks create only one durable queue", async
   const waiting = deferred<Awaited<ReturnType<typeof api.chatGptBatchCreate>>>();
   vi.mocked(api.chatGptBatchCreate).mockReturnValue(waiting.promise);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => renderer.root.findAllByType(Checkbox).find(node => node.props["aria-label"]?.startsWith("选择会话："))!.props.onChange({ currentTarget: { checked: true } }));
   await act(async () => { button("复制所选会话").props.onClick(); });
@@ -490,6 +537,7 @@ it("restores a saved queue and submits the next step without a new import plan",
   vi.mocked(api.chatGptBatchList).mockResolvedValue([job]);
   vi.mocked(api.chatGptBatchStep).mockResolvedValue({ ...job, outcomes: [{ key: "record", result: { targetThreadId: "new", duplicate: true, detail: "done" }, error: null }] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("目标实例").props.onChange("b"); });
   await act(async () => { button("继续队列").props.onClick(); });
   expect(api.chatGptBatchStep).toHaveBeenCalledWith("b", "saved");
@@ -500,6 +548,7 @@ it("discard requires a separate confirmation and targets the pending copy", asyn
   vi.mocked(api.chatGptPending).mockResolvedValue([{ key: "pending", title: "Interrupted", state: "pending" }]);
   vi.mocked(api.chatGptRecover).mockResolvedValue({ targetThreadId: "", duplicate: false, detail: "discarded" });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("目标实例").props.onChange("b"); });
   act(() => button("撤回未完成副本").props.onClick());
   expect(api.chatGptRecover).not.toHaveBeenCalled();
@@ -515,6 +564,7 @@ it("copies only the chosen project and opens a copy when explicitly enabled", as
   vi.mocked(api.chatGptBatchStep).mockResolvedValue({ ...job, outcomes: [{ key: "record", result: { targetThreadId: "new-thread", duplicate: false, detail: "done" }, error: null }] });
   vi.mocked(api.chatGptOpenThread).mockResolvedValue(state);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => button("更多设置").props.onClick());
   act(() => select("复制范围").props.onChange("project"));
@@ -541,6 +591,7 @@ it.each(["running", "background"] as const)("does not close a %s target until th
   vi.mocked(api.chatGptBatchStep).mockResolvedValue({ ...job, outcomes: [{ key: "record", result: { targetThreadId: "copied", duplicate: false, detail: "done" }, error: null }] });
   vi.mocked(api.chatGptOpenThread).mockResolvedValue(state);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => renderer.root.findAllByType(Checkbox).find(node => node.props["aria-label"]?.startsWith("选择会话："))!.props.onChange({ currentTarget: { checked: true } }));
   await act(async () => { button("复制所选会话").props.onClick(); });
@@ -576,6 +627,7 @@ it("copies all local records through durable 100-item batches", async () => {
   });
   vi.mocked(api.chatGptOpenThread).mockResolvedValue(state);
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => button("更多设置").props.onClick());
   act(() => select("复制范围").props.onChange("all"));
@@ -592,6 +644,7 @@ it("remembers the selected project for the same account pair", async () => {
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); } });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   act(() => button("更多设置").props.onClick());
   act(() => select("复制范围").props.onChange("project"));
@@ -599,6 +652,7 @@ it("remembers the selected project for the same account pair", async () => {
   expect(JSON.parse(saved.get("pathmux:chatgpt-sync:a:b")!).project).toBe("/project");
   act(() => renderer.unmount());
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   expect(select("来源实例").props.value).toBe("a");
   expect(select("目标实例").props.value).toBe("b");
   expect(select("复制范围").props.value).toBe("project");
@@ -612,6 +666,7 @@ it("groups conversations by project with a per-project count", async () => {
     { ...history.items[0], key: "b1", threadId: "b1", workspace: "/work/beta", title: "Beta one" },
   ]});
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   expect(renderer.root.findAllByProps({ className: "chatgpt-record-group-name" }).map(node => node.props.children)).toEqual(["alpha", "beta"]);
   expect(renderer.root.findAllByProps({ className: "chatgpt-record-group-count" }).map(node => node.props.children)).toEqual([2, 1]);
@@ -622,6 +677,7 @@ it("keeps long project groups behind an expand control", async () => {
     ...history.items[0], key: `record-${index}`, threadId: `thread-${index}`, title: `Record ${index}`,
   })) });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   expect(renderer.root.findAllByProps({ className: "chatgpt-conversation-row" })).toHaveLength(5);
   act(() => button("展开显示").props.onClick());
@@ -634,6 +690,7 @@ it("does not repeat the title as the summary and explains why copying is blocked
     detail: "记录超过 512 MB，当前版本无法完整复制",
   }] });
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); select("目标实例").props.onChange("b"); });
   expect(renderer.root.findAllByProps({ className: "chatgpt-conversation-summary" })).toHaveLength(0);
   expect(renderer.root.findAllByProps({ className: "chatgpt-copy-reason" }).map(node => node.props.children).join(" ")).toContain("先在左侧勾选");
@@ -643,6 +700,7 @@ it("does not repeat the title as the summary and explains why copying is blocked
 
 it("keeps the list on screen while refreshing and shows a loading button", async () => {
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   expect(renderer.root.findAllByProps({ className: "chatgpt-conversation-title" }).map(node => node.props.children)).toEqual(["Current record"]);
   const pending = deferred<ChatGptHistory>();
@@ -658,6 +716,7 @@ it("keeps the list on screen while refreshing and shows a loading button", async
 
 it("explains that the conversation preview is read-only", async () => {
   await act(async () => { renderer = create(<ChatGptPanel />); });
+  await act(async () => { button("接续工作").props.onClick(); });
   await act(async () => { select("来源实例").props.onChange("a"); });
   expect(renderer.root.findAllByProps({ className: "chatgpt-preview-hint" }).map(node => node.props.children).join(" ")).toContain("不会修改来源记录");
 });

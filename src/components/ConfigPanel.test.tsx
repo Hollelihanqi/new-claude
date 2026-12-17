@@ -12,7 +12,7 @@ vi.mock("@mantine/core", () => Object.fromEntries([
 vi.mock("./InstanceSettingsCard", () => ({ default: () => null }));
 vi.mock("../api", () => ({ api: {
   listProfiles: vi.fn(), modelPinWarnings: vi.fn(), profileRuntimeInfo: vi.fn(),
-  detectModelsFor: vi.fn(), detectModels: vi.fn(), deleteProfile: vi.fn(),
+  saveProfile: vi.fn(), detectModelsFor: vi.fn(), detectModels: vi.fn(), deleteProfile: vi.fn(),
   lastVerification: vi.fn(), probeGateway: vi.fn(),
 } }));
 
@@ -45,6 +45,19 @@ describe("环境模型检测", () => {
   const options = () => renderer.root.findAllByType(Autocomplete)[0].props.data;
   const messages = () => renderer.root.findAllByType(Alert).flatMap((alert) => alert.children.filter((child) => typeof child === "string")).join(" ");
 
+  it("隐藏环境可撤销，不调用删除接口或丢失草稿", () => {
+    const find = (label: string) => renderer.root.findAllByType(Button).find(b => b.children.includes(label))!;
+    act(() => renderer.root.findByType(PasswordInput).props.onChange({ currentTarget: { value: "draft" } }));
+    act(() => find("隐藏环境").props.onClick());
+    expect(renderer.root.findAllByType(NavLink)).toHaveLength(1);
+    act(() => find("显示已隐藏环境（1）").props.onClick());
+    act(() => renderer.root.findAllByType(NavLink)[0].props.onClick());
+    expect(renderer.root.findByType(PasswordInput).props.value).toBe("draft");
+    act(() => find("取消隐藏").props.onClick());
+    expect(renderer.root.findAllByType(NavLink)).toHaveLength(2);
+    expect(api.deleteProfile).not.toHaveBeenCalled();
+  });
+
   it("移除环境只有彻底删除选项，并调用不可降级的删除接口", async () => {
     act(() => renderer.root.findAllByType(Button).find((button) => button.children.includes("移除"))!.props.onClick());
     const buttons = renderer.root.findAllByType(Button);
@@ -53,6 +66,29 @@ describe("环境模型检测", () => {
     await act(async () => { await confirm.props.onClick(); });
     expect(api.deleteProfile).toHaveBeenCalledWith("a");
     expect(messages()).toContain("已彻底删除");
+  });
+
+  it("保存 A 的迟到结果不会覆盖 B 的选择、命令和 Key", async () => {
+    let finish!: (s: string) => void;
+    vi.mocked(api.saveProfile).mockReturnValue(new Promise(r => { finish = r; }));
+    let pending!: Promise<void>;
+    act(() => { pending = renderer.root.findAllByType(Button).find(node => node.children.includes("保存更改"))!.props.onClick(); });
+    act(() => renderer.root.findAllByType(NavLink)[1].props.onClick());
+    act(() => renderer.root.findByType(PasswordInput).props.onChange({ currentTarget: { value: "draft-b" } }));
+    await act(async () => { finish("ok"); await pending; });
+    expect(renderer.root.findAllByType(NavLink)[1].props.active).toBe(true);
+    expect(renderer.root.findByType("code").children.join("")).toBe("claude b");
+    expect(renderer.root.findByType(PasswordInput).props.value).toBe("draft-b");
+    expect(messages()).not.toContain("已保存「a」");
+  });
+
+  it("同名新建不会走更新路径", async () => {
+    act(() => renderer.root.findAllByType(Button).find(n => n.children.includes("新建"))!.props.onClick());
+    act(() => renderer.root.findAllByType(TextInput)[0].props.onChange({currentTarget:{value:"A"}}));
+    act(() => renderer.root.findAllByType(TextInput)[1].props.onChange({currentTarget:{value:"https://new.example.test"}}));
+    await act(async () => renderer.root.findAllByType(Button).find(n => n.children.includes("保存更改"))!.props.onClick());
+    expect(api.saveProfile).not.toHaveBeenCalled();
+    expect(messages()).toContain("已存在");
   });
 
   it("启动同步完成后按修订号重新读取运行状态", async () => {
@@ -248,9 +284,9 @@ describe("运行状态按失败原因区分文案", () => {
     expect(statusText()).not.toContain("配置待完善");
   });
 
-  it("扩展迁移完成且登录就绪才显示“环境正常”", async () => {
+  it("本地配置就绪不会冒充网关检测通过", async () => {
     await mount(true, true);
-    expect(statusText()).toContain("环境正常");
+    expect(statusText()).toContain("已配置 · 未复测");
   });
 
   it("Claude 未检测到时显示 CLI 未就绪", async () => {
@@ -270,7 +306,7 @@ describe("运行状态按失败原因区分文案", () => {
       renderer.root.findByType(ActionIcon).props.onClick();
     });
     expect(api.probeGateway).toHaveBeenCalledWith("a");
-    expect(statusText()).toContain("环境正常");
+    expect(statusText()).toContain("网关已连通");
     // 检测是当前环境的常驻操作，恢复正常后仍可再次手动触发。
     expect(renderer.root.findByType(ActionIcon).props["aria-label"]).toBe("检测当前环境");
   });

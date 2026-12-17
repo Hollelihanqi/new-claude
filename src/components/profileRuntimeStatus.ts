@@ -43,5 +43,7 @@ export function profileRuntimeStatus(
     };
   }
 
-  return { healthy: true, label: "环境正常", shortLabel: "正常" };
+  return profile.type === "router"
+    ? { healthy: true, label: "已配置 · 未复测", shortLabel: "已配置" }
+    : { healthy: true, label: "已登录", shortLabel: "已登录" };
 }

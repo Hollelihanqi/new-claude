@@ -30,6 +30,26 @@ function fixture() {
 }
 
 describe("独立环境插件任务", () => {
+  it("版本没变且无法核实最新版本时不报告升级成功", async () => {
+    const { executor } = fixture();
+    const task = createPluginTask("hq", "demo@market", [{ action: "update" }],
+      { installed: true, enabled: false, before: "1.0.1" });
+    const result = await executePluginTasks([task], executor, () => {});
+    expect(result.tasks[0]).toMatchObject({ status: "unverified", detail: "版本未变，未确认最新" });
+  });
+
+  it("核对版本还要检查安装路径与市场版本", async () => {
+    const { rows, executor } = fixture();
+    const task = () => createPluginTask("hq", "demo@market", [{ action: "update" }],
+      { installed: true, enabled: false, before: "1.0.0", latest: "1.1.0" });
+    const result = await executePluginTasks([task()], executor, () => {});
+    expect(result.tasks[0].status).toBe("unverified");
+    expect(result.tasks[0].detail).toContain("1.1.0");
+    rows[0].envs[0].pathIssue = "安装路径已失效";
+    const broken = await executePluginTasks([task()], executor, () => {});
+    expect(broken.tasks[0]).toMatchObject({ status: "unverified", detail: "安装路径已失效" });
+  });
+
   it("不同插件的写入按提交顺序执行，同一插件重复提交会被合并", async () => {
     const queue = new PluginCommandQueue();
     const events: string[] = [];

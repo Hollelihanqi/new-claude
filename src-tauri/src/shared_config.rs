@@ -730,6 +730,7 @@ pub(crate) struct PluginEnvState {
     /// Claude Code 的插件安装记录中是否存在该插件。
     pub installed: bool,
     pub version: Option<String>,
+    pub path_issue: Option<String>,
     /// false 表示仍是旧版整目录共享结构，需先退出共享目录。
     pub storage_independent: bool,
     /// true 表示该环境明确不跟随共享插件策略；与“停用”是两种状态。
@@ -749,10 +750,13 @@ pub(crate) struct PluginRow {
     pub default_claude: Option<Value>,
     pub default_installed: bool,
     pub default_version: Option<String>,
+    pub default_path_issue: Option<String>,
     pub envs: Vec<PluginEnvState>,
 }
 
-fn installed_plugins(config_dir: &Path) -> Result<BTreeMap<String, Option<String>>, String> {
+pub(crate) fn installed_plugins(
+    config_dir: &Path,
+) -> Result<BTreeMap<String, crate::plugin_versions::Install>, String> {
     let path = config_dir.join("plugins").join("installed_plugins.json");
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(BTreeMap::new());
@@ -763,14 +767,8 @@ fn installed_plugins(config_dir: &Path) -> Result<BTreeMap<String, Option<String
     };
     Ok(plugins
         .iter()
-        .map(|(name, installs)| {
-            let version = installs
-                .as_array()
-                .and_then(|items| items.first())
-                .and_then(|item| item.get("version"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            (name.clone(), version)
+        .filter_map(|(name, installs)| {
+            crate::plugin_versions::inspect(config_dir, installs).map(|s| (name.clone(), s))
         })
         .collect())
 }
@@ -851,7 +849,8 @@ pub(crate) fn plugins_overview() -> Result<Vec<PluginRow>, String> {
             shared: shared.get(&name).cloned().unwrap_or(Value::Null),
             default_claude: default_claude.get(&name).cloned(),
             default_installed: default_installed.contains_key(&name),
-            default_version: default_installed.get(&name).cloned().flatten(),
+            default_version: default_installed.get(&name).and_then(|s| s.version.clone()),
+            default_path_issue: default_installed.get(&name).and_then(|s| s.issue.clone()),
             envs: per_env
                 .iter()
                 .map(|(env, values, states)| {
@@ -865,9 +864,9 @@ pub(crate) fn plugins_overview() -> Result<Vec<PluginRow>, String> {
                         installed: installation
                             .is_some_and(|(_, installed, _)| installed.contains_key(&name)),
                         version: installation
-                            .and_then(|(_, installed, _)| installed.get(&name))
-                            .cloned()
-                            .flatten(),
+                            .and_then(|(_, installed, _)| installed.get(&name)?.version.clone()),
+                        path_issue: installation
+                            .and_then(|(_, installed, _)| installed.get(&name)?.issue.clone()),
                         storage_independent: installation
                             .map(|(_, _, independent)| *independent)
                             .unwrap_or(true),

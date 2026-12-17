@@ -12,6 +12,8 @@ mod extensions;
 mod health;
 mod mcp;
 mod motion;
+mod plugin_versions;
+mod profile_backup;
 mod shared_config;
 mod sync;
 mod window_layout;
@@ -77,7 +79,7 @@ fn platform_ui(platform: &str) -> PlatformUi {
                 "保存后请重新打开终端窗口；也可在 PowerShell 运行 . $PROFILE 立即生效。".into(),
             gateway_certificate_instruction: "证书只写入所选网关环境的独立信任包，不修改 Windows 系统根证书库，也不需要管理员权限。".into(),
             terminal_support_instruction: "支持 PowerShell 5.1 与 PowerShell 7+；暂不支持 cmd.exe、Git Bash 和 WSL。".into(),
-            credential_storage_instruction: "网关 Token 使用 Windows DPAPI 按当前用户加密；同一登录用户下的其他程序仍可能解密，密文会随配置备份导出。WorkBuddy Key 以及 MCP env/header 密钥保存在受权限保护的明文文件中。".into(),
+            credential_storage_instruction: "网关 Token 使用 Windows DPAPI 按当前用户加密；同一登录用户下的其他程序仍可能解密，导出的环境备份不含网关 Key。WorkBuddy Key 以及 MCP env/header 密钥保存在受权限保护的明文文件中。".into(),
             cleanup_instruction: "终端接入位于 PowerShell 的 $PROFILE；删除带 # cc-manager-integration 标记的区段即可撤销。全部应用配置位于当前用户目录下的 .cc-manager 文件夹。".into(),
         },
         "macos" => PlatformUi {
@@ -637,6 +639,10 @@ fn generate_sh_for_executable(list: &[Profile], exe: &str) -> String {
         o += &format!("    {n})\n");
         if p.type_ == "router" && !valid_base_url(&p.base_url) {
             o += "      echo '网关地址不安全或无效，请在管理中心改用 HTTPS。未启动 Claude。' >&2; return 1 ;;\n";
+            continue;
+        }
+        if p.type_ == "router" && !p.has_token {
+            o += "      echo '请先在管理中心配置网关 Key，未启动 Claude。' >&2; return 1 ;;\n";
             continue;
         }
         o += "      local _cch _ccm_tok\n";
@@ -1476,8 +1482,29 @@ fn list_profiles() -> Vec<Profile> {
         .collect()
 }
 
+fn validate_profile_target(
+    list: &[Profile],
+    name: &str,
+    editing: Option<&str>,
+) -> Result<(), String> {
+    match editing {
+        Some(original) if original != name => {
+            Err("编辑目标与环境名称不一致，请重新选择环境".into())
+        }
+        Some(_) if !list.iter().any(|p| p.name == name) => Err("环境已被移除，请重新加载".into()),
+        None if list.iter().any(|p| p.name.eq_ignore_ascii_case(name)) => {
+            Err("同名环境已存在，请打开已有环境进行编辑".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
-async fn save_profile(profile: Profile, token: Option<String>) -> Result<String, String> {
+async fn save_profile(
+    profile: Profile,
+    token: Option<String>,
+    editing: Option<String>,
+) -> Result<String, String> {
     crate::background(move || {
         // 全程持配置锁：这是"读 → 改 → 写"的复合操作，中途若被 `claude --sync` 插入，
         // 我们的 save(&list) 会用**加载时的陈旧 list** 覆盖对方的改动（丢更新）。
@@ -1488,7 +1515,14 @@ async fn save_profile(profile: Profile, token: Option<String>) -> Result<String,
         p.name = p.name.trim().to_string();
         p.base_url = normalize_base_url(&p.base_url);
         // 只校验新建；已存在的名字（旧规则时代创建）放行，否则老用户连换 key 都保存不了
-        let is_update = list.iter().any(|x| x.name == p.name);
+        validate_profile_target(&list, &p.name, editing.as_deref())?;
+        let is_update = editing.is_some();
+        if !matches!(p.type_.as_str(), "account" | "router") {
+            return Err("无法识别的环境类型".into());
+        }
+        // 凭证状态只能由本机存储决定。
+        p.token_enc = None;
+        p.has_token = false;
         if !is_update && !valid_name(&p.name) {
             return Err(
                 "环境名称只能包含英文字母、数字、下划线、短横线（1~40 个字符），且不能以 - 或 __ 开头、不能使用 esac 或 Windows 保留名，也不能与 Claude 的官方子命令同名（如 mcp、doctor、update —— 否则 claude mcp ... 会被当成使用该环境启动）。".into(),
@@ -1911,6 +1945,15 @@ async fn delete_profile(name: String) -> Result<String, String> {
                 }
             }
             scrub_profile_from_config_artifacts(&name, &next)?;
+            {
+                let mut cache = usage_cache().lock().unwrap();
+                cache.clear();
+                match fs::remove_file(usage_index_path()) {
+                    Ok(()) => {},
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(e) => return Err(format!("清除统计缓存失败：{e}")),
+                }
+            }
             credential_cleared = clear_deleted_profile_token(&profile)?;
             let residual_configs = config_artifacts_reference_profile(&name)?;
             let ledger_residual = shared_config::ledger_references_env(&name)?;
@@ -2136,22 +2179,6 @@ fn profile_runtime_info_blocking() -> Vec<ProfileRuntimeInfo> {
             }
         })
         .collect()
-}
-
-#[tauri::command]
-fn backup_config() -> Result<String, String> {
-    let source = cfg_path();
-    if !source.is_file() {
-        return Err("当前还没有可备份的环境配置。".into());
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or(0);
-    let dir = export_directory();
-    let target = dir.join(format!("claude-environment-config-{now}.json"));
-    fs::copy(&source, &target).map_err(|e| format!("导出配置备份失败：{e}"))?;
-    Ok(target.display().to_string())
 }
 
 pub(crate) fn export_directory() -> PathBuf {
@@ -3075,6 +3102,9 @@ fn detect_models_blocking(
 
 // ---------------- 解密已存 key / 按环境检测模型 ----------------
 fn decrypt_token(p: &Profile) -> Result<String, String> {
+    if !p.has_token {
+        return Err("请先配置网关 Key".into());
+    }
     credentials::read(&p.name, p.token_enc.as_deref())
 }
 
@@ -3141,7 +3171,7 @@ async fn probe_gateway(env: String) -> Result<String, String> {
 }
 
 // ---------------- 用量统计 ----------------
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct UsageRow {
     datetime: String,
@@ -3154,7 +3184,7 @@ struct UsageRow {
     requests: u64,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ConvRow {
     datetime: String,
@@ -3172,7 +3202,7 @@ struct UsageStats {
     total_conversations: u64,
 }
 
-fn collect_jsonl(dir: &PathBuf, out: &mut Vec<PathBuf>) {
+fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
@@ -3194,18 +3224,32 @@ fn collect_jsonl(dir: &PathBuf, out: &mut Vec<PathBuf>) {
 // 按文件缓存解析结果：会话 jsonl 一旦写完就不再变化，mtime+size 未变的文件
 // 直接复用上次解析出的行，重复扫描只需重新解析正在追加的少数活跃文件。
 // 这是「用量页自动刷新」可行的前提——否则每 30 秒全量重读数百 MB 不可接受。
+#[derive(Serialize, Deserialize)]
 struct UsageFileCache {
+    #[serde(skip)]
+    dirty: bool,
     mtime: std::time::SystemTime,
     size: u64,
     rows: Vec<UsageRow>,
     convs: Vec<ConvRow>,
 }
 
-fn usage_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, UsageFileCache>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, UsageFileCache>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+// 只保存逐文件统计结果，不写入项目路径、会话文本或凭证。
+type UsageIndex = std::collections::HashMap<String, UsageFileCache>;
+fn usage_index_path() -> PathBuf {
+    cfg_dir().join("usage-index-v1.json")
+}
+fn read_usage_index(path: &Path) -> UsageIndex {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.len() <= 64 * 1024 * 1024)
+        .and_then(|_| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+fn usage_cache() -> &'static std::sync::Mutex<UsageIndex> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<UsageIndex>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(read_usage_index(&usage_index_path())))
 }
 
 fn merge_rows(
@@ -3236,15 +3280,16 @@ fn merge_rows(
 // 总计不在这里累加：全部可由 map/conv 推导，避免两套并行计数日后失步。
 fn scan_usage_dir(
     profile: &str,
-    projects: &PathBuf,
+    projects: &Path,
     map: &mut std::collections::HashMap<(String, String, String), UsageRow>,
     conv: &mut Vec<ConvRow>,
-    retained: &mut std::collections::HashSet<PathBuf>,
+    retained: &mut std::collections::HashSet<String>,
+    cache: &mut UsageIndex,
+    since: Option<std::time::SystemTime>,
 ) {
     let mut files = vec![];
     collect_jsonl(projects, &mut files);
-    retained.extend(files.iter().cloned());
-    let mut cache = usage_cache().lock().unwrap();
+    use sha2::{Digest, Sha256};
     for f in files {
         let meta = match fs::metadata(&f) {
             Ok(m) => m,
@@ -3252,19 +3297,33 @@ fn scan_usage_dir(
         };
         let size = meta.len();
         let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        if let Some(hit) = cache.get(&f) {
-            if hit.size == size && hit.mtime == mtime {
+        if since.is_some_and(|cutoff| mtime < cutoff) {
+            continue;
+        }
+        let key = hex::encode(Sha256::digest(f.as_os_str().as_encoded_bytes()));
+        retained.insert(key.clone());
+        if let Some(hit) = cache.get(&key) {
+            if hit.size == size
+                && hit.mtime == mtime
+                && hit.rows.iter().all(|r| r.profile == profile)
+                && hit.convs.iter().all(|c| c.profile == profile)
+            {
                 merge_rows(&hit.rows, map);
                 conv.extend(hit.convs.iter().cloned());
                 continue;
             }
         }
-        let (rows, convs) = parse_usage_file(profile, &f);
+        let Ok(content) = fs::read_to_string(&f) else {
+            // A temporarily unavailable log should be retried even if its metadata stays the same.
+            continue;
+        };
+        let (rows, convs) = parse_usage_content(profile, &content);
         merge_rows(&rows, map);
         conv.extend(convs.iter().cloned());
         cache.insert(
-            f,
+            key,
             UsageFileCache {
+                dirty: true,
                 mtime,
                 size,
                 rows,
@@ -3320,7 +3379,12 @@ fn is_usage_user_question(record: &serde_json::Value) -> bool {
 // 户 60 天数据：输入约 3.2 倍、缓存命中约 2.5 倍）。与 cc-switch 会话导入同
 // 口径按 message.id 去重：优先保留带 stop_reason 的终行，stop_reason 有无一致
 // 时保留 output_tokens 更大者（等值不替换）。
-fn parse_usage_file(profile: &str, f: &PathBuf) -> (Vec<UsageRow>, Vec<ConvRow>) {
+#[cfg(test)]
+fn parse_usage_file(profile: &str, f: &Path) -> (Vec<UsageRow>, Vec<ConvRow>) {
+    parse_usage_content(profile, &fs::read_to_string(f).unwrap())
+}
+
+fn parse_usage_content(profile: &str, content: &str) -> (Vec<UsageRow>, Vec<ConvRow>) {
     // 第一阶段：按 message.id 收集去重后的代表行
     struct MsgEntry {
         model: String,
@@ -3334,10 +3398,6 @@ fn parse_usage_file(profile: &str, f: &PathBuf) -> (Vec<UsageRow>, Vec<ConvRow>)
     let mut messages: std::collections::HashMap<String, MsgEntry> =
         std::collections::HashMap::new();
     let mut conv: Vec<ConvRow> = Vec::new();
-    let content = match fs::read_to_string(f) {
-        Ok(c) => c,
-        Err(_) => return (vec![], conv),
-    };
     for line in content.lines() {
         let has_usage = line.contains("\"usage\"");
         // 粗筛只用于减少 JSON 解析；提问/工具返回由解析后的结构判断。
@@ -3490,7 +3550,10 @@ fn usage_profiles_to_scan(list: &[Profile]) -> Vec<String> {
     out
 }
 
-fn collect_usage_stats() -> UsageStats {
+fn collect_usage_stats(since: Option<u64>) -> UsageStats {
+    let mut cache = usage_cache().lock().unwrap();
+    let cutoff =
+        since.and_then(|s| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s)));
     use std::collections::HashMap;
     let mut map: HashMap<(String, String, String), UsageRow> = HashMap::new();
     let mut conv: Vec<ConvRow> = Vec::new();
@@ -3505,13 +3568,33 @@ fn collect_usage_stats() -> UsageStats {
         } else {
             sync::instance_dir(&profile).join("projects")
         };
-        scan_usage_dir(&profile, &projects, &mut map, &mut conv, &mut retained);
+        scan_usage_dir(
+            &profile,
+            &projects,
+            &mut map,
+            &mut conv,
+            &mut retained,
+            &mut cache,
+            cutoff,
+        );
     }
 
-    usage_cache()
-        .lock()
-        .unwrap()
-        .retain(|path, _| retained.contains(path));
+    if cutoff.is_none() {
+        let old_len = cache.len();
+        cache.retain(|key, _| retained.contains(key));
+        if old_len != cache.len() || cache.values().any(|entry| entry.dirty) {
+            if let Ok(bytes) = serde_json::to_vec(&*cache) {
+                if bytes.len() <= 64 * 1024 * 1024
+                    && sync::write_bytes_atomic(&usage_index_path(), &bytes).is_ok()
+                {
+                    for entry in cache.values_mut() {
+                        entry.dirty = false;
+                    }
+                }
+            }
+        }
+    }
+    drop(cache);
     let mut daily: Vec<UsageRow> = map.into_values().collect();
     daily.sort_by(|a, b| a.datetime.cmp(&b.datetime));
     UsageStats {
@@ -3525,8 +3608,8 @@ fn collect_usage_stats() -> UsageStats {
 }
 
 #[tauri::command]
-async fn usage_stats() -> Result<UsageStats, String> {
-    tauri::async_runtime::spawn_blocking(collect_usage_stats)
+async fn usage_stats(since: Option<u64>) -> Result<UsageStats, String> {
+    tauri::async_runtime::spawn_blocking(move || collect_usage_stats(since))
         .await
         .map_err(|e| format!("用量扫描任务异常：{e}"))
 }
@@ -3641,6 +3724,8 @@ fn main() {
             chatgpt::chatgpt_state,
             chatgpt::chatgpt_open_primary,
             chatgpt::chatgpt_diagnose,
+            chatgpt::quota::chatgpt_quota,
+            chatgpt::chatgpt_unfinished_targets,
             chatgpt::chatgpt_set_installation,
             chatgpt::chatgpt_create_profile,
             chatgpt::chatgpt_save_api_config,
@@ -3694,10 +3779,12 @@ fn main() {
             mcp::apply_mcp_target_sync,
             mcp::disable_mcp_target,
             mcp::cleanup_dead_project_entries,
-            backup_config,
+            profile_backup::backup_config,
+            profile_backup::restore_config,
             recent_sync_log,
             restore_shared_mcp_entry,
             plugins_overview,
+            plugin_versions::check_plugin_versions,
             restore_plugin_inheritance,
             import_cert,
             import_cert_for,
@@ -4106,6 +4193,20 @@ mod tests {
         let sync_start = source.find("async fn sync_all()").unwrap();
         let sync_body: String = source[sync_start..].chars().take(500).collect();
         assert!(sync_body.contains("spawn_blocking(sync_all_blocking)"));
+    }
+
+    #[test]
+    fn creates_never_replace_an_existing_profile_even_on_case_insensitive_volumes() {
+        let list = [Profile {
+            name: "Corp".into(),
+            ..Profile::default()
+        }];
+        assert!(validate_profile_target(&list, "Corp", None).is_err());
+        assert!(validate_profile_target(&list, "corp", None).is_err());
+        assert!(validate_profile_target(&list, "Corp", Some("Corp")).is_ok());
+        assert!(validate_profile_target(&list, "Corp", Some("other")).is_err());
+        assert!(validate_profile_target(&list, "gone", Some("gone")).is_err());
+        assert!(validate_profile_target(&list, "new", None).is_ok());
     }
 
     #[test]
@@ -4682,11 +4783,20 @@ mod tests {
                     ],
                 );
             }
+            let mut cache = UsageIndex::new();
             for _ in 0..2 {
                 let mut rows = std::collections::HashMap::new();
                 let mut convs = Vec::new();
                 let mut retained = std::collections::HashSet::new();
-                scan_usage_dir("ds", &root, &mut rows, &mut convs, &mut retained);
+                scan_usage_dir(
+                    "ds",
+                    &root,
+                    &mut rows,
+                    &mut convs,
+                    &mut retained,
+                    &mut cache,
+                    None,
+                );
                 assert_eq!(convs.len(), 2, "{project}: 子代理任务不算用户提问");
                 assert_eq!(rows.values().map(|r| r.requests).sum::<u64>(), 9);
                 assert_eq!(rows.values().map(|r| r.input).sum::<u64>(), 90);
@@ -4695,10 +4805,51 @@ mod tests {
                 assert_eq!(rows.values().map(|r| r.cache_create).sum::<u64>(), 180);
             }
         }
-        usage_cache()
-            .lock()
-            .unwrap()
-            .retain(|path, _| !path.starts_with(temp.path()));
+    }
+
+    #[test]
+    fn usage_cache_round_trip_does_not_include_prompts_or_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("private-project-name.jsonl");
+        fs::write(&file, r#"{"type":"user","timestamp":"2026-12-17T10:01:00Z","message":{"content":"sensitive user message"}}"#).unwrap();
+        let mut cache = UsageIndex::new();
+        let scan = |index: &mut UsageIndex, since| {
+            let mut convs = Vec::new();
+            scan_usage_dir(
+                "corp",
+                tmp.path(),
+                &mut Default::default(),
+                &mut convs,
+                &mut Default::default(),
+                index,
+                since,
+            );
+            convs.len()
+        };
+        assert_eq!(
+            scan(
+                &mut cache,
+                Some(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            ),
+            0
+        );
+        assert_eq!(scan(&mut cache, None), 1);
+        let text = serde_json::to_string(&cache).unwrap();
+        assert!(!text.contains("sensitive") && !text.contains("private-project"));
+        let index = tmp.path().join("index.json");
+        fs::write(&index, text).unwrap();
+        let mut restored = read_usage_index(&index);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(scan(&mut restored, None), 1);
+        assert!(restored.values().all(|item| !item.dirty));
+        restored.values_mut().next().unwrap().convs[0].profile = "wrong".into();
+        assert_eq!(scan(&mut restored, None), 1);
+        assert_eq!(restored.values().next().unwrap().convs[0].profile, "corp");
+        assert!(restored.values().all(|item| item.dirty));
+        fs::write(file, "").unwrap();
+        assert_eq!(scan(&mut restored, None), 0);
+        fs::write(&index, "bad").unwrap();
+        assert!(read_usage_index(&index).is_empty());
     }
 
     #[test]

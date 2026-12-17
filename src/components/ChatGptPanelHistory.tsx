@@ -5,7 +5,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { relativeTime } from "./EnvironmentProof";
 import { api, type ChatGptConversation, type ChatGptState, type ChatGptHistory, type ChatGptHistoryItem, type ChatGptPreview, type ChatGptTransferRequest, type ChatGptPending, type ChatGptJob } from "../api";
 
-export default function ChatGptPanelHistory({ state, active, initialCopy, coordinate }: {
+export default function ChatGptPanelHistory({ state, active, initialCopy, coordinate, onBusyChange }: {
+  onBusyChange: (busy: boolean) => void;
   state: ChatGptState; active: boolean; initialCopy: { source: string | null; target: string } | null; coordinate: (operation: () => Promise<void>) => Promise<void>;
 }) {
   const [source, setSource] = useState<string | null>(null);
@@ -132,6 +133,10 @@ export default function ChatGptPanelHistory({ state, active, initialCopy, coordi
   }
   const actionPending = (label: string) => pendingActions.includes(label);
   const locked = !!busy || previews !== null || confirmClosingTarget !== null;
+  useEffect(() => {
+    onBusyChange(locked);
+    return () => onBusyChange(false);
+  }, [locked, onBusyChange]);
   const sourceProfile = state.profiles.find(p => p.id === source);
   const targetProfile = state.profiles.find(p => p.id === target);
   const request = (key: string, fingerprint?: string): ChatGptTransferRequest => ({ sourceId: source!, targetId: target!, key,

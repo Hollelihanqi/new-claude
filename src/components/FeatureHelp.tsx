@@ -3,7 +3,6 @@ import {
   ActionIcon,
   Badge,
   Box,
-  Code,
   Divider,
   Drawer,
   Group,
@@ -13,7 +12,7 @@ import {
   Timeline,
   Tooltip,
 } from "@mantine/core";
-import { IconCode, IconHelpCircle, IconRoute, IconShieldCheck } from "@tabler/icons-react";
+import { IconHelpCircle, IconRoute, IconShieldCheck } from "@tabler/icons-react";
 
 export type FeatureStatus = "implemented" | "planned" | "verification";
 
@@ -34,7 +33,6 @@ export interface FeatureHelpContent {
   principles: FeaturePrinciple[];
   example: string;
   failure: string;
-  codeEntries: string[];
 }
 
 const STATUS: Record<FeatureStatus, { label: string; color: string }> = {
@@ -124,18 +122,6 @@ export default function FeatureHelp({ content }: { content: FeatureHelpContent }
             <Text size="sm" c="orange.8" mt={8}>{content.failure}</Text>
           </Box>
 
-          <Box>
-            <Group gap={8} mb="xs">
-              <IconCode size={17} />
-              <Text fw={700}>主要代码入口</Text>
-            </Group>
-            <Text size="xs" c="dimmed" mb={8}>
-              这里列稳定的文件入口，不写容易随改动失效的固定行号。
-            </Text>
-            <Stack gap={5}>
-              {content.codeEntries.map((path) => <Code key={path} block>{path}</Code>)}
-            </Stack>
-          </Box>
         </Stack>
       </Drawer>
     </>

@@ -99,7 +99,7 @@ export default function GuidePanel({ env = null }: { env?: EnvInfo | null }) {
           </Text>
         </Group>
 
-        <Title order={3}>第一次使用，只需完成 3 步</Title>
+        <Title order={3}>Claude Code 快速上手</Title>
         <Text className="guide-hero-description" size="sm" c="dimmed" mt={6}>
           PathMux 为不同 Claude 环境保留独立配置，切换环境时不会改变当前项目目录。
         </Text>
@@ -109,7 +109,7 @@ export default function GuidePanel({ env = null }: { env?: EnvInfo | null }) {
             在终端运行 <Code>claude</Code>，能正常启动即可。
           </StartStep>
           <StartStep number="2" title="创建环境">
-            打开「环境」，填写环境名称、网关地址和 Key。
+            打开「Claude Code」，填写环境名称、网关地址和 Key。
           </StartStep>
           <StartStep number="3" title="接入终端">
             保存并接入终端，然后重新打开一个终端窗口。
@@ -117,6 +117,12 @@ export default function GuidePanel({ env = null }: { env?: EnvInfo | null }) {
         </SimpleGrid>
       </Card>
 
+      <Card withBorder radius="lg" padding="lg">
+        <Title order={4}>ChatGPT 多开与会话接续</Title>
+        <Text size="sm" mt="xs">在「ChatGPT 多开」创建实例，启动后在官方窗口登录。切换实例只需点「打开窗口」。</Text>
+        <Text size="sm" mt="xs">可在「更多操作」里置顶实例或填写本机备注。账号登录后点「查询 Codex 额度」查看客户端返回的剩余比例和重置时间。</Text>
+        <Text size="sm" mt="xs">选择「接续工作」，核对来源、会话与目标。复制的是本地 Codex 记录，云端聊天、项目文件和账号授权不会复制。关闭目标窗口前请先完成进行中的任务。</Text>
+      </Card>
       <SimpleGrid className="guide-primary-grid" cols={2} spacing="md">
         <Card className="guide-section-card" withBorder radius="lg" padding="lg">
           <Group gap="sm" mb="md">
@@ -152,13 +158,19 @@ export default function GuidePanel({ env = null }: { env?: EnvInfo | null }) {
             </div>
           </Group>
           <SimpleGrid cols={2} spacing="xs">
-            <Feature icon={<IconSettings size={19} />} title="环境" description="创建和切换 Claude 环境" />
-            <Feature icon={<IconStack2 size={19} />} title="扩展与 MCP" description="管理插件、能力和服务" />
-            <Feature icon={<IconChartLine size={19} />} title="洞察" description="查看用量与模型趋势" />
-            <Feature icon={<IconStethoscope size={19} />} title="诊断" description="检查终端接入与异常" />
+            <Feature icon={<IconSettings size={19} />} title="Claude Code" description="创建和切换 Claude 环境" />
+            <Feature icon={<IconStack2 size={19} />} title="工具与扩展" description="管理插件、能力和服务" />
+            <Feature icon={<IconChartLine size={19} />} title="用量统计" description="查看用量与模型趋势" />
+            <Feature icon={<IconStethoscope size={19} />} title="设置 → 诊断与修复" description="检查终端接入与异常" />
           </SimpleGrid>
         </Card>
       </SimpleGrid>
+
+      <Card withBorder radius="lg" padding="lg">
+        <Title order={4}>插件版本和环境恢复</Title>
+        <Text size="sm" mt="xs">打开「工具与扩展 → Plugins」，点击插件名，再点「检查所有环境」。支持的 GitHub 市场会显示可更新版本。只勾选需要更新的环境，默认 Claude 仅供对照。</Text>
+        <Text size="sm" mt="xs">暂时不用的环境可以隐藏，命令与历史仍会保留。换电脑前可在「设置 → 常规设置」导出环境定义。恢复时先预览，重名和已有目录会跳过。恢复后请重新登录或配置网关 Key。</Text>
+      </Card>
 
       <Card className="guide-faq-card" withBorder radius="lg" padding="lg">
         <div className="guide-section-heading">
@@ -191,7 +203,7 @@ export default function GuidePanel({ env = null }: { env?: EnvInfo | null }) {
             <Accordion.Panel>
               <Stack gap="xs">
                 <Text size="sm">
-                  先打开「诊断」查看终端是否显示“已接入”。修改环境后，需要重新打开终端窗口。
+                  先打开「设置 → 诊断与修复」查看终端是否显示“已接入”。修改环境后，需要重新打开终端窗口。
                 </Text>
                 {platformUi?.terminal_support_instruction && (
                   <Text size="sm" c="dimmed">{platformUi.terminal_support_instruction}</Text>

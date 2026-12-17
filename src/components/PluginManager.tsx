@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionIcon, Alert, Badge, Button, Checkbox, Drawer, Group, Loader, Menu, Modal, Select, Stack, Switch, Table, Tabs, Text, TextInput, ThemeIcon } from "@mantine/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { IconAlertTriangle, IconArrowsExchange, IconCheck, IconCircleCheckFilled, IconClock, IconDots, IconFolder, IconInfoCircle, IconLoader2, IconPackage, IconPlus, IconRefresh, IconTrash, IconWorld } from "@tabler/icons-react";
-import { api, type PluginRow } from "../api";
+import { api, type PluginRow, type PluginVersionCheck } from "../api";
 import { usePageActivation } from "./PersistentPage";
 import { createPluginTask, executePluginTasks, planPluginCopy, pluginIdentity, pluginStateLabel, validatePluginSource, PluginCommandQueue, type PluginTask } from "./pluginTasks";
 import "./pluginManager.css";
 
 const ENVIRONMENT_KEY = "pathmux-plugin-environment";
 type Panel = "install" | "details" | "copy" | "operation" | null;
-type Confirmation = { action: "update" | "uninstall"; row: PluginRow; env: string };
+type Confirmation = { row: PluginRow; env: string };
 type Operation = { id: number; title: string; tasks: PluginTask[] };
 
 function rememberedEnvironment() {
@@ -17,6 +17,10 @@ function rememberedEnvironment() {
 }
 
 export default function PluginManager() {
+  const [checks, setChecks] = useState<PluginVersionCheck[]>([]);
+  const [checking, setChecking] = useState("");
+  const [checkError, setCheckError] = useState("");
+  const [selectedUpdates, setSelectedUpdates] = useState<string[]>([]);
   const [rows, setRows] = useState<PluginRow[]>([]);
   const [envs, setEnvs] = useState<string[]>([]);
   const [target, setTarget] = useState(rememberedEnvironment);
@@ -182,58 +186,89 @@ export default function PluginManager() {
     task.env === target && task.plugin === row.name && (task.status === "waiting" || task.status === "running")
     && task.steps[0] && "action" in task.steps[0] && actions.includes(task.steps[0].action)));
 
-  const update = (row: PluginRow) => {
+  const checkFor = (row: PluginRow, env: string) => {
+    const version = row.envs.find(item => item.env === env)?.version;
+    const check = checks.find(item => item.plugin === row.name && item.env === env);
+    if (!check || check.current === version) return check;
+    if (version && check.latest === version.replace(/^v/, "")) {
+      return { ...check, current: version, status: "已是最新" };
+    }
+    return undefined;
+  };
+  const compareVersions = async (row: PluginRow) => {
+    setChecking(row.name); setCheckError(""); setSelectedUpdates([]);
+    setChecks(previous => previous.filter(item => item.plugin !== row.name));
+    try {
+      const next = await api.checkPluginVersions(row.name);
+      setChecks(previous => [...previous, ...next]);
+    } catch (error) { setCheckError(String(error)); }
+    finally { setChecking(""); }
+  };
+  const update = (row: PluginRow, targets = [target]) => {
     if (!canChange) return;
-    const enabled = row.envs.find((entry) => entry.env === target)?.value === true;
-    void begin([createPluginTask(target, row.name, [{ action: "update" }, { action: enabled ? "enable" : "disable" }],
-      { installed: true, enabled })], `在 ${target} 更新 ${pluginIdentity(row.name).name}`, "inline");
+    const tasks = row.envs.filter(item => item.installed && targets.includes(item.env) && envs.includes(item.env)).map(item => {
+      const enabled = item.value === true;
+      return createPluginTask(item.env, row.name, [{ action: "update" }, { action: enabled ? "enable" : "disable" }],
+        { installed: true, enabled, before: item.version, latest: checkFor(row, item.env)?.latest ?? undefined });
+    });
+    if (!tasks.length) return;
+    setSelectedUpdates([]);
+    void begin(tasks, `在 ${tasks.map(t => t.env).join("、")} 更新 ${pluginIdentity(row.name).name}`, panel === "details" ? "drawer" : "inline");
   };
 
   const confirm = () => {
     if (!confirmation || !canChange) return;
-    const { row, env, action } = confirmation;
-    const enabled = row.envs.find((entry) => entry.env === env)?.value === true;
-    void begin([createPluginTask(env, row.name,
-      action === "uninstall" ? [{ action }] : [{ action }, { action: enabled ? "enable" : "disable" }],
-      action === "uninstall" ? { installed: false } : { installed: true, enabled })],
-    `${action === "uninstall" ? "从" : "在"} ${env} ${action === "uninstall" ? "卸载" : "更新"} ${pluginIdentity(row.name).name}`, "center");
+    const { row, env } = confirmation;
+    void begin([createPluginTask(env, row.name, [{ action: "uninstall" }], { installed: false })],
+      `从 ${env} 卸载 ${pluginIdentity(row.name).name}`, "center");
+  };
+  const showDetails = (row: PluginRow) => {
+    setDetailName(row.name); setPanel("details"); setCheckError(""); setSelectedUpdates([]);
   };
 
   const renderRows = (items: PluginRow[], isInstalled: boolean) => <div className="plugin-environment-table-scroll" role="region" aria-label={isInstalled ? "当前环境已安装插件" : "当前环境可添加插件"} tabIndex={0}>
     <Table className="plugin-environment-table" verticalSpacing="md" highlightOnHover>
       <Table.Thead><Table.Tr>
-        <Table.Th>插件</Table.Th><Table.Th>版本</Table.Th><Table.Th>来源</Table.Th>
-        <Table.Th className="plugin-description-column">说明</Table.Th><Table.Th>状态</Table.Th><Table.Th>操作</Table.Th>
+        <Table.Th>插件</Table.Th><Table.Th>安装版本</Table.Th><Table.Th>来源</Table.Th>
+        <Table.Th className="plugin-description-column">市场版本</Table.Th><Table.Th>状态</Table.Th><Table.Th>操作</Table.Th>
       </Table.Tr></Table.Thead>
       <Table.Tbody>{items.map((row) => {
         const identity = pluginIdentity(row.name);
         const state = row.envs.find((entry) => entry.env === target);
+        const check = checkFor(row, target);
         const pending = pendingKeys.includes(`${target}:${row.name}`);
         const toggling = actionPending(row, ["enable", "disable"]);
         const updating = actionPending(row, ["update"]);
         return <Table.Tr key={row.name} aria-busy={!!pending}>
           <Table.Td><Group gap={12} wrap="nowrap"><ThemeIcon variant="light" radius="md" size={40}><IconPackage size={22} /></ThemeIcon>
-            <button className="plugin-name-button" onClick={() => { setDetailName(row.name); setPanel("details"); }}>{identity.name}</button>
+            <button className="plugin-name-button" title="插件详情与跨环境版本检查" onClick={() => showDetails(row)}>{identity.name}</button>
           </Group></Table.Td>
-          <Table.Td><Text size="sm" c="dimmed">{(isInstalled ? state?.version : row.defaultVersion) ? `v${isInstalled ? state?.version : row.defaultVersion}` : "未记录"}</Text></Table.Td>
+          <Table.Td><Text size="sm" c="dimmed">{state?.version ? `v${state.version}` : isInstalled ? "未记录" : "—"}</Text>
+            {state?.pathIssue && <Text c="orange" size="xs">{state.pathIssue}</Text>}</Table.Td>
           <Table.Td><Text size="sm" c="dimmed" className="plugin-source-name">{identity.source}</Text></Table.Td>
-          <Table.Td className="plugin-description-column"><Text size="sm" c="dimmed">{row.defaultInstalled ? "默认 Claude 中已发现" : "已在本机发现的 Claude Code 插件"}</Text></Table.Td>
+          <Table.Td className="plugin-description-column">
+            {isInstalled ? <Button size="compact-xs" variant="subtle" disabled={!!checking || running}
+              aria-label={`检查 ${row.name} 市场版本`} loading={checking === row.name}
+              onClick={() => { showDetails(row); void compareVersions(row); }}>
+              {check ? [check.status, check.latest && `v${check.latest}`].filter(Boolean).join(" · ") : "检查版本"}
+            </Button> : "—"}
+          </Table.Td>
           <Table.Td>{isInstalled ? <Group gap={10} wrap="nowrap" className="plugin-status-control">
-            <Text size="sm" c={state?.value ? "teal.6" : "dimmed"} fw={600}>{state?.value ? "已启用" : "已停用"}</Text>
-            <Switch size="md" color="#00a675" withThumbIndicator={false} checked={state?.value === true} disabled={!canChange || toggling}
+            <Text size="sm" c={state?.value ? "teal.6" : "dimmed"} fw={600}>{state?.pathIssue ? "路径异常" : state?.value ? "已启用" : "已停用"}</Text>
+            <Switch size="md" color="#00a675" withThumbIndicator={false} checked={state?.value === true} disabled={!canChange || toggling || !!state?.pathIssue}
               aria-label={`${row.name} 在环境 ${target} ${state?.value ? "停用" : "启用"}`} aria-busy={toggling}
               thumbIcon={toggling ? <IconLoader2 size={13} className="plugin-switch-spinner" /> : undefined}
               onChange={() => toggle(row)} />
           </Group> : <Text size="sm" c="dimmed">未安装到 {target}</Text>}</Table.Td>
           <Table.Td><Group gap={8} wrap="nowrap">
-            {isInstalled ? <Button size="sm" variant="default" leftSection={<IconRefresh size={15} className={updating ? "plugin-refresh-spinner" : undefined} />} disabled={!canChange || updating} aria-busy={updating}
-              aria-label={`更新 ${row.name}`} onClick={() => update(row)}>更新</Button>
+            {isInstalled ? <Button size="sm" variant="default" leftSection={<IconRefresh size={15} className={updating ? "plugin-refresh-spinner" : undefined} />} disabled={!canChange || updating || !!checking || !!state?.pathIssue || check?.status === "已是最新" || check?.status === "高于市场版本"} aria-busy={updating}
+              aria-label={`更新 ${row.name}`} onClick={() => update(row)}>{state?.pathIssue ? "路径异常" : check?.status === "已是最新" ? "已是最新" : "检查并更新"}</Button>
               : <Button size="sm" variant="light" disabled={!canChange || pending} onClick={() => openInstaller(row)}>安装到 {target}</Button>}
             <Menu position="bottom-end" withinPortal><Menu.Target><ActionIcon size={34} variant="subtle" color="gray" disabled={!canChange} aria-label={`${identity.name} 更多操作`}><IconDots size={19} /></ActionIcon></Menu.Target>
               <Menu.Dropdown>
-                <Menu.Item leftSection={<IconInfoCircle size={15} />} onClick={() => { setDetailName(row.name); setPanel("details"); }}>插件详情</Menu.Item>
+                <Menu.Item leftSection={<IconInfoCircle size={15} />} onClick={() => showDetails(row)}>插件详情</Menu.Item>
                 {isInstalled && <Menu.Item leftSection={<IconArrowsExchange size={15} />} onClick={() => showCopy(row)}>复制配置到其他环境</Menu.Item>}
-                {isInstalled && <Menu.Item color="red" leftSection={<IconTrash size={15} />} onClick={() => setConfirmation({ action: "uninstall", row, env: target })}>从 {target} 卸载</Menu.Item>}
+                {isInstalled && <Menu.Item color="red" leftSection={<IconTrash size={15} />} onClick={() => setConfirmation({ row, env: target })}>从 {target} 卸载</Menu.Item>}
               </Menu.Dropdown>
             </Menu>
           </Group></Table.Td>
@@ -287,6 +322,9 @@ export default function PluginManager() {
     </div>
     <div className="plugin-scope-banner"><ThemeIcon size={40} radius="md" variant="light"><IconPackage size={22} /></ThemeIcon>
       <Text fw={750}>当前管理：{target || "未选择环境"}</Text>
+      {operation && !readError && !failures.length && !running && <Button variant="subtle" size="compact-sm" onClick={() => { setViewedId(operation.id); setPanel("operation"); }}>
+        {operation.tasks.length === 1 ? operation.tasks[0].detail : "查看上次操作"}
+      </Button>}
       {(readError || failures.length > 0) && <><span className="plugin-scope-divider" />
         <div className="plugin-scope-feedback" role="status" aria-live="polite">
           <span className="plugin-feedback-icon"><IconAlertTriangle size={18} /></span>
@@ -337,13 +375,36 @@ export default function PluginManager() {
         <div className="plugin-detail-line"><Text c="dimmed" size="sm">当前环境</Text><Text fw={650}>{target}</Text></div>
         <div className="plugin-detail-line"><Text c="dimmed" size="sm">实际状态</Text><Text>{pluginStateLabel(detail, target)}</Text></div>
         <div className="plugin-detail-line"><Text c="dimmed" size="sm">当前版本</Text><Text>{detail.envs.find((item) => item.env === target)?.version ?? "未记录"}</Text></div>
-        <Text size="sm" c="dimmed">{detail.defaultInstalled ? "在默认 Claude 中已发现此插件；默认 Claude 仅供查看。" : "由本机环境发现的 Claude Code 插件。"}</Text>
+        {detail.defaultInstalled && <Text size="sm" c="dimmed">默认 Claude（只读） · {detail.defaultVersion ? `v${detail.defaultVersion}` : "未记录版本"} {detail.defaultPathIssue ?? ""}</Text>}
+        <Group justify="space-between">
+          <Text fw={650}>跨环境版本</Text>
+          <Button variant="light" size="xs" loading={checking === detail.name} disabled={!!checking || running}
+            onClick={() => void compareVersions(detail)}>检查所有环境</Button>
+        </Group>
+        <Text size="xs" c="dimmed">检查时只读取 GitHub 插件市场的版本声明。更新由 Claude Code 分别执行，保留原启停状态。</Text>
+        {checkError && <Alert color="orange">{checkError}</Alert>}
+        {detail.envs.filter(item => item.installed).map(item => {
+          const check = checkFor(detail, item.env);
+          const allowed = check?.status === "可更新" && !item.pathIssue && envs.includes(item.env);
+          return <div className="plugin-detail-line" key={item.env}>
+            <Checkbox label={item.env} disabled={!allowed || running} checked={!!allowed && selectedUpdates.includes(item.env)}
+              onChange={event => {
+                const checked = event.currentTarget.checked;
+                setSelectedUpdates(prev => checked ? [...prev, item.env] : prev.filter(env => env !== item.env));
+              }} />
+            <Text size="sm">{item.version ? `v${item.version}` : "版本未知"} · {item.pathIssue || check?.status || "未检查"}{check?.latest && check.status === "可更新" ? ` → v${check.latest}` : ""}</Text>
+          </div>;
+        })}
+        {selectedUpdates.length > 0 && <Button disabled={!canChange || running || !!checking}
+          onClick={() => update(detail, selectedUpdates.filter(env => checkFor(detail,env)?.status === "可更新" && !detail.envs.find(item => item.env === env)?.pathIssue))}>
+          更新选中的环境（{selectedUpdates.length}）
+        </Button>}
         {detail.envs.some((entry) => entry.env === target && entry.installed) ? <>
-          <Group justify="space-between"><Text size="sm">在 {target} 中启用</Text><Switch aria-label={`${detail.name} 详情中启用`} color="#00a675" withThumbIndicator={false} checked={detail.envs.find((item) => item.env === target)?.value === true} disabled={!canChange} onChange={() => toggle(detail)} /></Group>
+          <Group justify="space-between"><Text size="sm">在 {target} 中启用</Text><Switch aria-label={`${detail.name} 详情中启用`} color="#00a675" withThumbIndicator={false} checked={detail.envs.find((item) => item.env === target)?.value === true} disabled={!canChange || !!detail.envs.find(item => item.env === target)?.pathIssue} onChange={() => toggle(detail)} /></Group>
           <Alert icon={<IconInfoCircle size={18} />}>新会话使用当前配置。已有会话可重新加载插件，具体提示在执行结果中显示。</Alert>
-          <Button variant="default" leftSection={<IconRefresh size={16} className={actionPending(detail, ["update"]) ? "plugin-refresh-spinner" : undefined} />} onClick={() => update(detail)} disabled={!canChange || actionPending(detail, ["update"])} aria-busy={actionPending(detail, ["update"])}>检查并更新</Button>
+          <Button variant="default" leftSection={<IconRefresh size={16} className={actionPending(detail, ["update"]) ? "plugin-refresh-spinner" : undefined} />} onClick={() => update(detail)} disabled={!canChange || !!detail.envs.find(item => item.env === target)?.pathIssue || actionPending(detail, ["update"]) || !!checking || ["已是最新", "高于市场版本"].includes(checkFor(detail,target)?.status ?? "")} aria-busy={actionPending(detail, ["update"])}>检查并更新</Button>
           <Button variant="default" leftSection={<IconArrowsExchange size={16} />} onClick={() => showCopy(detail)} disabled={!canChange || envs.length < 2}>复制配置到其他环境</Button>
-          <div className="plugin-flow-actions"><Button color="red" variant="subtle" leftSection={<IconTrash size={16} />} onClick={() => { setPanel(null); setConfirmation({ action: "uninstall", row: detail, env: target }); }} disabled={!canChange}>从 {target} 卸载</Button></div>
+          <div className="plugin-flow-actions"><Button color="red" variant="subtle" leftSection={<IconTrash size={16} />} onClick={() => { setPanel(null); setConfirmation({ row: detail, env: target }); }} disabled={!canChange}>从 {target} 卸载</Button></div>
         </> : <Button onClick={() => openInstaller(detail)} disabled={!canChange}>安装到 {target}</Button>}
       </Stack>}
       {panel === "copy" && <Stack gap="lg" className="plugin-flow-layout">
@@ -372,16 +433,15 @@ export default function PluginManager() {
         {viewedOperation && renderResult(viewedOperation, () => setPanel(null))}
       </Stack>}
     </Drawer>
-    <Modal opened={confirmation !== null || centerOperation !== undefined} onClose={() => { setConfirmation(null); setCenterId(null); }} centered size="md" title={centerOperation ? centerOperation.title : confirmation?.action === "uninstall" ? `从 ${confirmation.env} 卸载插件？` : `更新 ${confirmation?.env ?? ""} 中的插件`}
+    <Modal opened={confirmation !== null || centerOperation !== undefined} onClose={() => { setConfirmation(null); setCenterId(null); }} centered size="md" title={centerOperation ? centerOperation.title : `从 ${confirmation?.env ?? ""} 卸载插件？`}
       closeButtonProps={{ "aria-label": "取消当前操作" }}
       classNames={{ content: "plugin-remove-modal-content", header: "plugin-remove-modal-header", body: "plugin-remove-modal-body" }}>
       {centerOperation && renderResult(centerOperation, () => setCenterId(null), true)}
       {confirmation && <Stack gap="md">
         <div className="plugin-flow-identity"><ThemeIcon size={40} variant="light" radius="md"><IconPackage size={22} /></ThemeIcon><div><Text fw={750}>{pluginIdentity(confirmation.row.name).name}</Text><Text size="sm" c="dimmed">{pluginIdentity(confirmation.row.name).source}</Text></div></div>
         <Text size="sm">仅影响 {confirmation.env}，其他环境保持不变。</Text>
-        {confirmation.action === "update" ? <><Text size="sm">当前版本：{confirmation.row.envs.find((entry) => entry.env === confirmation.env)?.version ?? "未记录"}</Text><Text size="sm">将由官方来源检查并更新可用版本，保留当前启停状态。完成后读取实际版本。</Text><Text size="sm" c="dimmed">新版本需要按执行结果中的提示重新加载或重启会话。</Text></>
-          : <Text size="sm" c="dimmed">仅移除此环境中的插件。已运行的会话不会被强制退出；卸载后可重新安装。</Text>}
-        <Group justify="flex-end"><Button variant="default" onClick={() => setConfirmation(null)}>取消</Button><Button color={confirmation.action === "uninstall" ? "red" : undefined} disabled={!canChange} onClick={confirm}>{confirmation.action === "uninstall" ? `从 ${confirmation.env} 卸载` : "确认更新"}</Button></Group>
+        <Text size="sm" c="dimmed">仅移除此环境中的插件。已运行的会话不会被强制退出；卸载后可重新安装。</Text>
+        <Group justify="flex-end"><Button variant="default" onClick={() => setConfirmation(null)}>取消</Button><Button color="red" disabled={!canChange} onClick={confirm}>从 {confirmation.env} 卸载</Button></Group>
       </Stack>}
     </Modal>
   </Stack>;

@@ -1,22 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { usePageActivation } from "./PersistentPage";
-import { Alert, Badge, Button, Card, Group, Modal, Select, Stack, Switch, Table, Tabs, Text, ThemeIcon, Tooltip } from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, Modal, Select, Stack, Switch, Table, Text, ThemeIcon, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   IconBrain,
+  IconRobot,
   IconFolder,
   IconInfoCircle,
   IconPlugConnected,
   IconPlus,
   IconRefresh,
-  IconRobot,
   IconTrash,
 } from "@tabler/icons-react";
 import { api } from "../api";
 import type { ResourceItem, ResourceKind, ResourceOverview } from "../api";
-import PluginManager from "./PluginManager";
 import FeatureHelp from "./FeatureHelp";
 import {
   AGENT_DEPENDENCY_HELP,
@@ -114,7 +112,7 @@ function ResourceManager({ kind }: { kind: ResourceKind }) {
         <div className="resource-manager-heading">
           <div className="resource-manager-copy">
             <Text fw={750}>{label} 管理</Text>
-            <Text size="sm" c="dimmed">添加、更新，并选择在哪个 Claude 环境中使用。</Text>
+            <Text size="sm" c="dimmed">{kind === "skills" ? "共享目标为受管理的 Claude 环境与默认 Codex 目录。" : "自定义 Agent 仅分发到受管理的 Claude 环境。"}</Text>
           </div>
           <div className="resource-manager-actions">
             <Select
@@ -131,7 +129,7 @@ function ResourceManager({ kind }: { kind: ResourceKind }) {
             <Button size="sm" variant="default" leftSection={<IconRefresh size={15} />}
             loading={busy === "sync" || busy === "load"} disabled={!!busy}
             onClick={() => mutate("sync", api.syncExtensionResources)}>
-              同步环境
+              同步全部 Skills 与 Agents
             </Button>
             <Button size="sm" leftSection={<IconPlus size={16} />} disabled={!!busy}
               onClick={() => setAddOpen(true)}>添加 {label}</Button>
@@ -139,6 +137,11 @@ function ResourceManager({ kind }: { kind: ResourceKind }) {
         </div>
       </Card>
 
+      {kind === "skills" && <Group justify="space-between" className="resource-auto-setting">
+        <div><Text size="sm" fw={650}>自动导入 Skills 与 Agents</Text><Text size="xs" c="dimmed">定期从默认 Claude 补充新增项并分发，不覆盖本地修改。</Text></div>
+        <Switch aria-label="自动导入 Skills 与 Agents" checked={overview?.autoImportEnabled ?? false}
+          disabled={!overview || !!busy} onChange={event => mutate("auto-import", () => api.setResourceAutoImport(event.currentTarget.checked))} />
+      </Group>}
       {err && <div className="extension-inline-error" role="alert">
         <ThemeIcon variant="light" color="red" size={34} radius={11}><IconInfoCircle size={18} /></ThemeIcon>
         <div><Text size="sm" fw={700}>操作没有完成</Text><Text size="xs" c="dimmed">{err}</Text></div>
@@ -229,15 +232,6 @@ function ResourceManager({ kind }: { kind: ResourceKind }) {
                 onClick={() => void pickAndInstall("target")}>只添加到 {targetLabel}</Button>
             </Group>
           </div>
-          <div className="resource-auto-setting">
-            <div><Text size="sm" fw={650}>自动发现新增项</Text><Text size="xs" c="dimmed">默认 Claude 新增 {label} 后自动添加，无需重复操作。</Text></div>
-            <Switch
-              aria-label={`自动发现新增 ${label}`}
-              checked={overview?.autoImportEnabled ?? true}
-              disabled={!overview || !!busy}
-              onChange={(event) => mutate("auto-import", () => api.setResourceAutoImport(event.currentTarget.checked))}
-            />
-          </div>
         </Stack>
       </Modal>
       <Modal opened={deleteItem !== null} onClose={() => setDeleteItem(null)} title={`移除 ${label}`} centered>
@@ -270,21 +264,8 @@ function ResourceManager({ kind }: { kind: ResourceKind }) {
   );
 }
 
-export default function ExtensionsPanel({ navigationHost }: { navigationHost?: HTMLElement | null }) {
-  const navigation = <Tabs.List className="extensions-tab-list">
-    <Tabs.Tab value="skills" leftSection={<IconBrain size={15} />}>Skills</Tabs.Tab>
-    <Tabs.Tab value="plugins" leftSection={<IconPlugConnected size={15} />}>Plugins</Tabs.Tab>
-    <Tabs.Tab value="agents" leftSection={<IconRobot size={15} />}>Agents</Tabs.Tab>
-  </Tabs.List>;
-  return <div className="view-scroll extensions-scroll"><Tabs defaultValue="skills" keepMounted className="extensions-tabs">
-    {navigationHost ? createPortal(navigation, navigationHost) : <Card withBorder radius="lg" className="extensions-nav-card">
-      <Group justify="space-between" align="center" wrap="wrap" gap="md">
-        <Text fw={700}>扩展类型</Text>
-        {navigation}
-      </Group>
-    </Card>}
-    <Tabs.Panel value="skills"><ResourceManager kind="skills" /></Tabs.Panel>
-    <Tabs.Panel value="plugins"><PluginManager /></Tabs.Panel>
-    <Tabs.Panel value="agents"><ResourceManager kind="agents" /></Tabs.Panel>
-  </Tabs></div>;
+export default function ExtensionsPanel({ kind = "skills" }: { kind?: ResourceKind }) {
+  return <div className="view-scroll extensions-scroll">
+    <ResourceManager kind={kind} />
+  </div>;
 }

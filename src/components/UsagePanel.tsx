@@ -1,5 +1,5 @@
 import { usePageActive } from "./PersistentPage";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useMemo, useState, type CSSProperties } from "react";
 import {
   Stack,
   Group,
@@ -15,53 +15,15 @@ import { DatePicker } from "@mantine/dates";
 import type { DatesRangeValue } from "@mantine/dates";
 import "@mantine/dates/styles.css";
 import { IconChartLine, IconInfoCircle, IconCalendar } from "@tabler/icons-react";
-import * as echarts from "echarts/core";
-import { LineChart, PieChart } from "echarts/charts";
-import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
-import { CanvasRenderer } from "echarts/renderers";
 import { USAGE_AUTO_OPTIONS } from "./usageAutoOptions";
 
-echarts.use([LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 import type { EChartsOption } from "echarts";
 import type { UsageStats } from "../api";
 import StableRefreshButton from "./StableRefreshButton";
 import { buildUsageProfileOptions } from "./usageProfileOptions";
 import UsageLoading from "./UsageLoading";
 
-// 高度不写死：由外层 flex 布局分配（两张图表卡等分页面剩余高度），
-// 容器尺寸变化由 ResizeObserver 驱动 echarts.resize()。
-function EChart({ option, className }: { option: EChartsOption; className?: string }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const inst = useRef<echarts.ECharts | null>(null);
-  const latestOption = useRef(option);
-  latestOption.current = option;
-  useEffect(() => {
-    if (!ref.current) return;
-    const onResize = () => {
-      const el = ref.current;
-      // 页面隐藏（PersistentPage 预热）时容器宽高为 0，此时不初始化，
-      // 等可见后 ResizeObserver 再次回调再 init/resize。
-      if (!el?.clientWidth || !el.clientHeight) return;
-      if (!inst.current) {
-        inst.current = echarts.init(el);
-        inst.current.setOption(latestOption.current, true);
-      } else inst.current.resize();
-    };
-    const observer = new ResizeObserver(onResize);
-    observer.observe(ref.current);
-    onResize();
-    return () => {
-      observer.disconnect();
-      inst.current?.dispose();
-      // StrictMode 会先执行一次 cleanup 再重新挂载；不置空会对已销毁实例 resize。
-      inst.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    if (inst.current) inst.current.setOption(option, true);
-  }, [option]);
-  return <div ref={ref} className={className} style={{ width: "100%" }} />;
-}
+const UsageChart = lazy(() => import("./UsageChart"));
 
 const fmt = (n: number) => {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
@@ -103,10 +65,10 @@ const CARDS: {
 }[] = [
   {
     key: "realTotal",
-    label: "真实消耗 Tokens",
+    label: "处理 Token 总量",
     bg: "#f0f7ff",
     fg: "#0f4c81",
-    desc: "输入+输出+缓存创建+缓存命中的总和，即模型实际处理的全部 token",
+    desc: "输入+输出+缓存创建+缓存命中的总和，不代表实际计费金额",
   },
   {
     key: "input",
@@ -131,10 +93,10 @@ const CARDS: {
   },
   {
     key: "conversations",
-    label: "对话次数",
+    label: "用户提问次数",
     bg: "#f3eefe",
     fg: "#7c3aed",
-    desc: "你真实发起的提问次数（不区分模型）",
+    desc: "按环境和日期统计，不随模型筛选变化",
   },
   {
     key: "cacheRead",
@@ -321,10 +283,13 @@ export default function UsagePanel({
 
   const lineOption = useMemo((): EChartsOption => {
     const mkArea = (color: string) => ({
-      color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: color + "55" },
-        { offset: 1, color: color + "05" },
-      ]),
+      color: {
+        type: "linear" as const, x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [
+          { offset: 0, color: color + "55" },
+          { offset: 1, color: color + "05" },
+        ],
+      },
     });
     return {
       tooltip: { trigger: "axis" },
@@ -467,17 +432,21 @@ export default function UsagePanel({
             ))}
           </SimpleGrid>
           <Text size="xs" c="dimmed">
-            说明：以上为当前筛选（时间范围 / 模型 / 环境）下的合计；数值取自本机各环境会话记录中模型返回的 usage 用量，同一响应的多行记录已按消息 ID 去重（与 cc-switch 同口径），并已排除失败或未连通的请求（这类请求 token 为 0，不计入）。
+            用户提问次数不随模型筛选变化。其余指标按当前筛选合计。数值取自本机各环境会话记录中模型返回的 usage 用量，同一响应的多行记录已按消息 ID 去重，并已排除失败或未连通的请求（这类请求 token 为 0，不计入）。
           </Text>
 
           <Card withBorder padding="md" radius="lg" className="usage-layout-card usage-chart-card">
             <Text fw={600} mb="xs">使用趋势 · {rangeLabel}{byHour ? "（按小时）" : ""}</Text>
-            <EChart option={lineOption} className="usage-chart" />
+            <Suspense fallback={<Text size="sm" c="dimmed">正在加载图表…</Text>}>
+              <UsageChart option={lineOption} className="usage-chart" />
+            </Suspense>
           </Card>
 
           <Card withBorder padding="md" radius="lg" className="usage-layout-card usage-chart-card">
             <Text fw={600} mb="xs">各模型用量占比</Text>
-            <EChart option={pieOption} className="usage-chart" />
+            <Suspense fallback={<Text size="sm" c="dimmed">正在加载图表…</Text>}>
+              <UsageChart option={pieOption} className="usage-chart" />
+            </Suspense>
           </Card>
         </>
       )}

@@ -19,6 +19,7 @@ pub use launcher::run_package_worker;
 #[cfg(target_os = "macos")]
 mod macos_windows;
 mod process;
+pub(crate) mod quota;
 mod rpc;
 mod sandbox;
 mod snapshot;
@@ -579,6 +580,23 @@ pub async fn chatgpt_batch_step(
         let root = storage::root()?;
         let r = storage::registry(&root)?;
         batch::step(&root, &r, &target_id, &id, cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chatgpt_unfinished_targets() -> Result<Vec<String>, String> {
+    blocking(|| {
+        let root = storage::root()?;
+        let r = storage::registry(&root)?;
+        let mut ids = vec![];
+        for profile in &r.profiles {
+            let dir = storage::profile_dir(&root, &profile.id)?;
+            if batch::unfinished(&dir)? {
+                ids.push(profile.id.clone())
+            }
+        }
+        Ok(ids)
     })
     .await
 }

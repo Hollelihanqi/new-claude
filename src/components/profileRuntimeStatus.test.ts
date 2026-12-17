@@ -45,8 +45,8 @@ describe("environment runtime status", () => {
   it("is healthy only when CLI, access, and extension structure are ready", () => {
     expect(profileRuntimeStatus(profile(), runtime(), true)).toEqual({
       healthy: true,
-      label: "环境正常",
-      shortLabel: "正常",
+      label: "已配置 · 未复测",
+      shortLabel: "已配置",
     });
     expect(profileRuntimeStatus(profile(), runtime(), false).label).toBe("Claude CLI 未就绪");
   });

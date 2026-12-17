@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SCHEME,
-  festivalSchemeForDate,
-  readInitialScheme,
   readStoredScheme,
   storeScheme,
   THEME_SCHEME_STORAGE_KEY,
@@ -45,18 +43,8 @@ describe("theme scheme persistence", () => {
     expect(readStoredScheme(storage)).toBe("dragonboat");
   });
 
-  it("maps Gregorian and Chinese-calendar festival dates to their skins", () => {
-    expect(festivalSchemeForDate(new Date(2026, 1, 17, 12))).toBe("spring");
-    expect(festivalSchemeForDate(new Date(2026, 2, 3, 12))).toBe("lantern");
-    expect(festivalSchemeForDate(new Date(2026, 5, 19, 12))).toBe("dragonboat");
-    expect(festivalSchemeForDate(new Date(2026, 8, 25, 12))).toBe("midautumn");
-    expect(festivalSchemeForDate(new Date(2026, 9, 1, 12))).toBe("national");
-    expect(festivalSchemeForDate(new Date(2026, 8, 19, 12))).toBeNull();
-  });
-
-  it("applies an automatic festival skin without replacing the stored preference", () => {
+  it("always uses the stored theme, including on holidays", () => {
     const storage = memoryStorage("sakura");
-    expect(readInitialScheme(storage, new Date(2026, 8, 25, 12))).toBe("midautumn");
     expect(readStoredScheme(storage)).toBe("sakura");
   });
 });

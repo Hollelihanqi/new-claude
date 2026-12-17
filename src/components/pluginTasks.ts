@@ -11,7 +11,7 @@ export interface PluginTask {
   detail: string;
   reloadHint: string;
   warnings: string[];
-  expected: { installed: boolean; enabled?: boolean };
+  expected: { installed: boolean; enabled?: boolean; before?: string; latest?: string };
 }
 
 export interface PluginTaskExecutor {
@@ -30,7 +30,8 @@ export function pluginIdentity(name: string) {
 
 export function pluginStateLabel(row: PluginRow, env: string) {
   const state = row.envs.find((item) => item.env === env);
-  return !state?.installed ? "未安装" : state.value ? "已启用" : "已停用";
+  if (!state?.installed) return "未安装";
+  return state.pathIssue || (state.value ? "已启用" : "已停用");
 }
 
 export function createPluginTask(
@@ -133,10 +134,23 @@ export async function executePluginTasks(
     const rows = await executor.pluginsOverview();
     for (const task of active.filter((item) => item.status === "unverified")) {
       const state = rows.find((row) => row.name === task.plugin)?.envs.find((entry) => entry.env === task.env);
-      const matches = (state?.installed === true) === task.expected.installed
+      const matches = !state?.pathIssue && (state?.installed === true) === task.expected.installed
         && (!task.expected.installed || task.expected.enabled === undefined || state?.value === task.expected.enabled);
       task.status = matches ? "succeeded" : "unverified";
-      task.detail = matches ? "已核对实际状态" : "命令已完成，但实际状态与预期不一致；请核对后再次检查";
+      task.detail = matches ? "已核对实际状态" : state?.pathIssue || "命令已完成，但实际状态与预期不一致；请核对后再次检查";
+      if (matches && task.steps.some(step => "action" in step && step.action === "update")) {
+        const {before, latest} = task.expected;
+        const version = state?.version;
+        if (!version || (latest && version.replace(/^v/, "") !== latest.replace(/^v/, ""))) {
+          task.status = "unverified";
+          task.detail = version ? `当前 v${version}，尚未确认更新到市场版本 v${latest}` : "未记录版本，无法确认更新";
+        } else if (version === before) {
+          if (!latest) task.status = "unverified";
+          task.detail = latest ? "已是最新" : "版本未变，未确认最新";
+        } else {
+          task.detail = before ? `版本变更 v${before} → v${version}` : `已核对安装版本 v${version}`;
+        }
+      }
     }
     publish();
     return { tasks, rows, readError: "" };

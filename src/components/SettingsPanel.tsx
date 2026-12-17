@@ -1,5 +1,6 @@
 import { useMemo, useState, type CSSProperties } from "react";
-import { Alert, Badge, Button, Stack, Switch, Text } from "@mantine/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Alert, Badge, Button, Group, Modal, Stack, Switch, Text } from "@mantine/core";
 import {
   IconArchive,
   IconBrightnessAuto,
@@ -14,7 +15,7 @@ import {
   IconSparkles,
 } from "@tabler/icons-react";
 import { api } from "../api";
-import type { EnvInfo } from "../api";
+import type { EnvInfo, RestorePreview } from "../api";
 import {
   THEME_DEFINITIONS,
   type Scheme,
@@ -172,6 +173,7 @@ export default function SettingsPanel({
   const selected = THEME_DEFINITIONS.find((theme) => theme.value === scheme) ?? THEME_DEFINITIONS[0];
   const [category, setCategory] = useState<ThemeCategory>(selected.category);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [preview, setPreview] = useState<{ path: string; plan: RestorePreview } | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string }>({ ok: true, text: "" });
   const visibleThemes = useMemo(
     () => THEME_DEFINITIONS.filter((theme) => theme.category === category),
@@ -191,11 +193,56 @@ export default function SettingsPanel({
     }
   };
 
+  const restore = async (confirmed: boolean) => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try {
+      if (confirmed && preview) {
+        const result = await api.restoreConfig(preview.path, preview.plan.revision);
+        setPreview(null);
+        setMessage({
+          ok: true,
+          text: `已新增 ${result.additions.length} 个环境。请重新登录或填写网关 Key。请到「诊断与修复」点击「同步并修复」，再重新打开终端。`,
+        });
+        onEnvironmentChanged();
+      } else if (!confirmed) {
+        const path = await open({ multiple: false, filters: [{ name: "环境配置", extensions: ["json"] }] });
+        if (typeof path === "string") setPreview({ path, plan: await api.restoreConfig(path) });
+      }
+    } catch (error) {
+      setPreview(null);
+      setMessage({ ok: false, text: String(error) });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const chooseTheme = (theme: ThemeDefinition) => setScheme(theme.value);
 
   return (
     <div className="view-scroll settings-page">
       <Stack gap="md">
+        <Modal opened={!!preview} onClose={() => { if (!backupBusy) setPreview(null); }} title="恢复 Claude 环境">
+          {preview && (
+            <Stack gap="sm">
+              <Text size="sm">仅新增下列环境。恢复后需要重新登录或填写网关 Key，请确认网关地址可信。</Text>
+              {preview.plan.additions.map(profile => (
+                <Text size="sm" key={profile.name} style={{ overflowWrap: "anywhere" }}>
+                  <b>{profile.name}</b> · {profile.type === "router" ? profile.baseUrl : "独立登录"}
+                </Text>
+              ))}
+              {!!preview.plan.skipped.length && (
+                <Text size="sm" c="dimmed">名称或目录已存在，跳过 {preview.plan.skipped.join("、")}</Text>
+              )}
+              <Group justify="flex-end">
+                <Button variant="default" disabled={backupBusy} onClick={() => setPreview(null)}>取消</Button>
+                <Button disabled={!preview.plan.additions.length} loading={backupBusy} onClick={() => void restore(true)}>
+                  确认新增 {preview.plan.additions.length} 个环境
+                </Button>
+              </Group>
+            </Stack>
+          )}
+        </Modal>
         {message.text && (
           <Alert
             className={message.ok ? "semantic-success" : "semantic-danger"}
@@ -205,47 +252,6 @@ export default function SettingsPanel({
             {message.text}
           </Alert>
         )}
-
-        <section className="theme-studio">
-          <header className="theme-studio-header">
-            <span className="settings-section-icon"><IconPalette size={21} /></span>
-            <div className="theme-studio-title">
-              <Text fw={720} size="lg">界面主题</Text>
-              <Text size="sm" c="dimmed">选择完整视觉风格，背景、导航、控件与数据配色会同步更新。</Text>
-            </div>
-            <div className="theme-category-bar" role="tablist" aria-label="主题分类">
-              <button
-                role="tab"
-                aria-selected={category === "daily"}
-                className={category === "daily" ? "active" : ""}
-                onClick={() => setCategory("daily")}
-              >
-                日常风格 <span>{dailyCount}</span>
-              </button>
-              <button
-                role="tab"
-                aria-selected={category === "festival"}
-                className={category === "festival" ? "active" : ""}
-                onClick={() => setCategory("festival")}
-              >
-                节日限定 <span>{festivalCount}</span>
-              </button>
-            </div>
-          </header>
-
-          <div className={`theme-gallery theme-gallery-${category}`} role="tabpanel">
-            {visibleThemes.map((theme) => (
-              <ThemeCard
-                key={theme.value}
-                theme={theme}
-                active={scheme === theme.value}
-                onSelect={() => chooseTheme(theme)}
-              />
-            ))}
-          </div>
-
-          <LiveThemePreview theme={selected} />
-        </section>
 
         <section className="settings-list" aria-label="其他设置">
           <header className="settings-list-title">
@@ -289,24 +295,64 @@ export default function SettingsPanel({
           <div className="settings-row">
             <span className="settings-row-icon"><IconArchive size={19} /></span>
             <div className="settings-row-copy">
-              <strong>配置备份</strong>
-              <small>导出到桌面；Windows 上这份副本包含密钥密文</small>
+              <strong>Claude 环境备份与恢复</strong>
+              <small>只含环境名、类型、网关地址与模型映射。密钥、登录、历史、扩展和实例设置均不包含。</small>
             </div>
-            <Button
-              variant="subtle"
-              rightSection={<IconChevronRight size={15} />}
-              onClick={backup}
-              loading={backupBusy}
-            >
-              导出到桌面
-            </Button>
+            <Group gap="xs">
+              <Button variant="subtle" onClick={backup} disabled={backupBusy}>导出备份</Button>
+              <Button variant="light" onClick={() => void restore(false)} disabled={backupBusy}>预览恢复</Button>
+            </Group>
           </div>
         </section>
+
+        <details className="theme-picker-details">
+          <summary>外观与主题 · {selected.name}</summary>
+          <section className="theme-studio">
+            <header className="theme-studio-header">
+              <span className="settings-section-icon"><IconPalette size={21} /></span>
+              <div className="theme-studio-title">
+                <Text fw={720} size="lg">界面主题</Text>
+                <Text size="sm" c="dimmed">选择完整视觉风格，背景、导航、控件与数据配色会同步更新。</Text>
+              </div>
+              <div className="theme-category-bar" role="tablist" aria-label="主题分类">
+                <button
+                  role="tab"
+                  aria-selected={category === "daily"}
+                  className={category === "daily" ? "active" : ""}
+                  onClick={() => setCategory("daily")}
+                >
+                  日常风格 <span>{dailyCount}</span>
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={category === "festival"}
+                  className={category === "festival" ? "active" : ""}
+                  onClick={() => setCategory("festival")}
+                >
+                  节日限定 <span>{festivalCount}</span>
+                </button>
+              </div>
+            </header>
+
+            <div className={`theme-gallery theme-gallery-${category}`} role="tabpanel">
+              {visibleThemes.map((theme) => (
+                <ThemeCard
+                  key={theme.value}
+                  theme={theme}
+                  active={scheme === theme.value}
+                  onSelect={() => chooseTheme(theme)}
+                />
+              ))}
+            </div>
+
+            <LiveThemePreview theme={selected} />
+          </section>
+        </details>
 
         <section className="settings-assurance" aria-label="安全说明">
           <div className="settings-assurance-item semantic-info-row">
             <IconInfoCircle size={17} />
-            <span>传统节日当天会自动启用对应皮肤；你仍可随时手动切换，无需重启应用。</span>
+            <span>所选主题将持续生效，节日主题也可随时手动选择。</span>
           </div>
           <div className="settings-assurance-item">
             <IconLock size={17} />

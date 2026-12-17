@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { browserStorage } from "./safeStorage";
 import { api } from "./api";
 import { createRoot } from "react-dom/client";
@@ -11,8 +11,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./glass.css";
 import App from "./App";
 import {
-  festivalSchemeForDate,
-  readInitialScheme,
   readStoredScheme,
   storeScheme,
   type Scheme,
@@ -75,14 +73,8 @@ const SUCCESS_COLORS: MantineColorsTuple = [
   "#16b185", "#00a675", "#008a61", "#006e4d", "#00533a",
 ];
 
-function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-}
-
 function Root() {
-  const [scheme, setSchemeState] = useState<Scheme>(() => readInitialScheme(browserStorage));
-  const manualOverrideDate = useRef<string | null>(null);
-  const observedDate = useRef(localDateKey(new Date()));
+  const [scheme, setSchemeState] = useState<Scheme>(() => readStoredScheme(browserStorage));
   const [systemColorScheme, setSystemColorScheme] = useState<SystemColorScheme>(() =>
     colorSchemeFromMedia(window.matchMedia(SYSTEM_DARK_MODE_QUERY))
   );
@@ -91,7 +83,6 @@ function Root() {
   );
   const colorScheme = resolveColorScheme(colorSchemePreference, systemColorScheme);
   const setScheme = useCallback((value: Scheme) => {
-    manualOverrideDate.current = localDateKey(new Date());
     setSchemeState(value);
     storeScheme(browserStorage, value);
   }, []);
@@ -151,27 +142,6 @@ function Root() {
       // 浏览器预览环境没有原生窗口；页面主题本身仍可正常工作。
     });
   }, [colorScheme, scheme]);
-
-  useEffect(() => {
-    const syncFestivalTheme = () => {
-      const now = new Date();
-      const today = localDateKey(now);
-      if (observedDate.current !== today) {
-        observedDate.current = today;
-        manualOverrideDate.current = null;
-        setSchemeState(festivalSchemeForDate(now) ?? readStoredScheme(browserStorage));
-        return;
-      }
-      if (manualOverrideDate.current !== today) {
-        const festivalTheme = festivalSchemeForDate(now);
-        if (festivalTheme) setSchemeState(festivalTheme);
-      }
-    };
-
-    syncFestivalTheme();
-    const timer = window.setInterval(syncFestivalTheme, 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const theme = useMemo(
     () =>
