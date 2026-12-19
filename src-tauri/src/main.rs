@@ -69,11 +69,13 @@ struct PlatformUi {
     terminal_support_instruction: String,
     credential_storage_instruction: String,
     cleanup_instruction: String,
+    update_instruction: String,
 }
 
 fn platform_ui(platform: &str) -> PlatformUi {
     match platform {
         "windows" => PlatformUi {
+            update_instruction: "点击下载并安装更新。安装完成后，请从开始菜单打开 PathMux。".into(),
             cert_path_example: r"C:\path\to\ca-cert.pem".into(),
             shell_reload_instruction:
                 "保存后请重新打开终端窗口；也可在 PowerShell 运行 . $PROFILE 立即生效。".into(),
@@ -83,6 +85,7 @@ fn platform_ui(platform: &str) -> PlatformUi {
             cleanup_instruction: "终端接入位于 PowerShell 的 $PROFILE；删除带 # cc-manager-integration 标记的区段即可撤销。全部应用配置位于当前用户目录下的 .cc-manager 文件夹。".into(),
         },
         "macos" => PlatformUi {
+            update_instruction: "点击下载并安装更新。安装完成后 PathMux 将自动重新打开。".into(),
             cert_path_example: "/Users/you/ca-cert.pem".into(),
             shell_reload_instruction:
                 "保存后请重新打开终端窗口；也可运行 source ~/.zshrc 立即生效。".into(),
@@ -92,6 +95,7 @@ fn platform_ui(platform: &str) -> PlatformUi {
             cleanup_instruction: "终端接入通常位于 ~/.zshrc 或 bash 配置文件；删除带 # cc-manager-integration 标记的区段即可撤销。全部应用配置位于 ~/.cc-manager。".into(),
         },
         _ => PlatformUi {
+            update_instruction: "点击下载并安装更新。安装完成后请确认 PathMux 已重新打开。".into(),
             cert_path_example: "/path/to/ca-cert.pem".into(),
             shell_reload_instruction: "保存后请重新打开终端窗口使配置生效。".into(),
             gateway_certificate_instruction: "证书只写入所选网关环境的独立信任包。".into(),
@@ -3852,10 +3856,13 @@ mod tests {
         let windows = platform_ui("windows");
         assert!(windows.cert_path_example.contains('\\'));
         assert!(windows.shell_reload_instruction.contains("PowerShell"));
+        assert!(windows.update_instruction.contains("开始菜单"));
 
         let macos = platform_ui("macos");
         assert!(macos.cert_path_example.starts_with('/'));
         assert!(macos.shell_reload_instruction.contains("source ~/.zshrc"));
+        assert!(macos.update_instruction.contains("自动重新打开"));
+        assert!(!macos.update_instruction.contains("开始菜单"));
     }
 
     fn temp_config_paths(label: &str) -> (PathBuf, PathBuf, PathBuf) {

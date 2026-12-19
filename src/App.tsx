@@ -182,7 +182,7 @@ export default function App({
           id: "upd-available",
           color: "blue",
           title: `发现新版本 v${update.version}`,
-          message: "点击开始后台下载并自动重启更新。",
+          message: env?.platform_ui.update_instruction ?? "点击下载并安装更新。安装完成后请确认 PathMux 已重新打开。",
           autoClose: false,
           onClick: () => installUpdate(update),
         });
@@ -232,7 +232,8 @@ export default function App({
           notifications.update({ id, loading: true, title: "正在更新", message: renderProg(100), autoClose: false, withCloseButton: false });
         }
       });
-      await relaunch();
+      // Windows 更新器交给安装程序后退出。macOS 在替换应用包后由当前进程重启。
+      if (env?.platform !== "windows") await relaunch();
     } catch (e) {
       notifications.update({ id, loading: false, color: "red", title: "更新失败", message: "下载或安装失败：" + String(e), autoClose: 6000, withCloseButton: true });
     }
@@ -364,8 +365,13 @@ export default function App({
     const t = setInterval(() => loadUsage(true), usageAuto * 1000);
     return () => clearInterval(t);
   }, [view, usageAuto, loadUsage]);
+  const startupUpdateChecked = useRef(false);
   useEffect(() => {
-    checkUpdate(false);
+    if (startupUpdateChecked.current || (!env && !err)) return;
+    startupUpdateChecked.current = true;
+    void checkUpdate(false);
+  }, [env, err]);
+  useEffect(() => {
     getVersion().then(setAppVersion).catch(() => {});
   }, []);
 

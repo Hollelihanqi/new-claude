@@ -65,6 +65,8 @@ PathMux 复用本机安装的兼容官方 ChatGPT 客户端，为每个实例准
 
 先从 **[GitHub Releases](https://github.com/Hollelihanqi/new-claude/releases)** 下载适合系统与芯片架构的安装包：macOS 使用 `.dmg`，Windows 使用 `.msi` 或 `.exe`。
 
+Windows 全新安装和升级完成后，请关闭安装向导，再从开始菜单或桌面快捷方式打开 PathMux。安装器不会代为启动应用，避免将安装进程的目录链接限制带入开发工具。若旧版已由安装器启动，请先保存工作，完全退出旧实例后再从开始菜单打开。macOS 的应用内更新仍会自动重启。
+
 ### 使用 Claude Code 多开
 
 1. 安装 [Claude Code](https://code.claude.com/docs/en/setup)，确认终端可以运行 `claude`。

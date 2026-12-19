@@ -106,6 +106,7 @@ export interface EnvInfo {
     terminal_support_instruction: string;
     credential_storage_instruction: string;
     cleanup_instruction: string;
+    update_instruction: string;
   };
   claude_found: boolean;
   claude_detection: ClaudeDetection;
