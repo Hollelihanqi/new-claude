@@ -17,6 +17,8 @@ mod profile_backup;
 mod shared_config;
 mod sync;
 mod window_layout;
+#[cfg(windows)]
+mod windows_update;
 mod workbuddy;
 
 pub(crate) async fn background<T: Send + 'static>(
@@ -75,7 +77,7 @@ struct PlatformUi {
 fn platform_ui(platform: &str) -> PlatformUi {
     match platform {
         "windows" => PlatformUi {
-            update_instruction: "点击下载并安装更新。安装完成后，请从开始菜单打开 PathMux。".into(),
+            update_instruction: "点击下载并验证更新。安装时请允许系统确认，完成后会自动打开 PathMux。".into(),
             cert_path_example: r"C:\path\to\ca-cert.pem".into(),
             shell_reload_instruction:
                 "保存后请重新打开终端窗口；也可在 PowerShell 运行 . $PROFILE 立即生效。".into(),
@@ -3725,6 +3727,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            windows_update::install_windows_update,
             chatgpt::chatgpt_state,
             chatgpt::chatgpt_open_primary,
             chatgpt::chatgpt_diagnose,
@@ -3856,7 +3860,7 @@ mod tests {
         let windows = platform_ui("windows");
         assert!(windows.cert_path_example.contains('\\'));
         assert!(windows.shell_reload_instruction.contains("PowerShell"));
-        assert!(windows.update_instruction.contains("开始菜单"));
+        assert!(windows.update_instruction.contains("自动打开"));
 
         let macos = platform_ui("macos");
         assert!(macos.cert_path_example.starts_with('/'));

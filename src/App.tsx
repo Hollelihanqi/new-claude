@@ -28,7 +28,9 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { open } from "@tauri-apps/plugin-dialog";
 import { notifications } from "@mantine/notifications";
-import { Progress } from "@mantine/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { applyUpdate, type UpdateStatus } from "./updateFlow";
+import { UpdateProgress } from "./UpdateProgress";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
 import type { EnvInfo } from "./api";
@@ -161,7 +163,9 @@ export default function App({
   useEffect(() => {
     if (view !== "guide") browserStorage.setItem(VIEW_KEY, view);
   }, [view]);
-  const [upd, setUpd] = useState<{ obj?: Update }>({});
+  const installing = useRef(false);
+  const checking = useRef(false);
+  const [updating, setUpdating] = useState<{ version: string; status: UpdateStatus } | null>(null);
   const [appVersion, setAppVersion] = useState("");
   const [usageData, setUsageData] = useState<UsageStats | null>(null);
   const [usageProfiles, setUsageProfiles] = useState<string[]>([]);
@@ -171,6 +175,8 @@ export default function App({
   const [configRefreshRevision, setConfigRefreshRevision] = useState(0);
 
   const checkUpdate = async (manual: boolean) => {
+    if (installing.current || checking.current) return;
+    checking.current = true;
     try {
       if (manual) {
         notifications.show({ id: "upd-check", loading: true, title: "检查更新", message: "正在检查…", autoClose: false, withCloseButton: false });
@@ -186,7 +192,6 @@ export default function App({
           autoClose: false,
           onClick: () => installUpdate(update),
         });
-        setUpd({ obj: update });
       } else if (manual) {
         notifications.update({ id: "upd-check", loading: false, color: "teal", title: "已是最新", message: "你当前已经是最新版本。", autoClose: 2500, withCloseButton: true });
       }
@@ -202,40 +207,53 @@ export default function App({
         autoClose: 8000,
         withCloseButton: true,
       });
+    } finally {
+      checking.current = false;
     }
   };
 
-  const renderProg = (pct: number) => (
-    <div>
-      <div style={{ marginBottom: 6 }}>正在下载更新 {pct}%</div>
-      <Progress value={pct} color="brand" size="lg" radius="xl" striped animated />
-    </div>
-  );
-
-  const installUpdate = async (update?: Update) => {
-    const obj = update || upd.obj;
-    if (!obj) return;
+  const installUpdate = async (update: Update) => {
+    if (installing.current) return;
+    installing.current = true;
     notifications.hide("upd-available");
-    const id = "upd-progress";
-    let total = 0;
-    let downloaded = 0;
-    notifications.show({ id, loading: true, title: "正在更新", message: renderProg(0), autoClose: false, withCloseButton: false });
+    const report = (status: UpdateStatus) => setUpdating({ version: update.version, status });
+    report({ stage: "download", received: 0 });
     try {
-      await obj.downloadAndInstall((event) => {
-        if (event.event === "Started") {
-          total = event.data.contentLength || 0;
-        } else if (event.event === "Progress") {
-          downloaded += event.data.chunkLength || 0;
-          const pct = total ? Math.round((downloaded / total) * 100) : 0;
-          notifications.update({ id, loading: true, title: "正在更新", message: renderProg(pct), autoClose: false, withCloseButton: false });
-        } else if (event.event === "Finished") {
-          notifications.update({ id, loading: true, title: "正在更新", message: renderProg(100), autoClose: false, withCloseButton: false });
-        }
+      const platform = env?.platform ?? (await api.environment()).platform;
+      await applyUpdate(
+        platform,
+        async () => {
+          const progress = new Channel<UpdateStatus>();
+          progress.onmessage = report;
+          await invoke("install_windows_update", { rid: update.rid, progress });
+        },
+        async () => {
+          let received = 0;
+          let total: number | undefined;
+          await update.download((event) => {
+            if (event.event === "Started") total = event.data.contentLength;
+            if (event.event === "Progress") {
+              received += event.data.chunkLength;
+              report({ stage: "download", received, total });
+            }
+            if (event.event === "Finished") report({ stage: "verifying" });
+          }, { timeout: 600_000 });
+          report({ stage: "installing" });
+          await update.install();
+        },
+        async () => {
+          report({ stage: "restarting" });
+          await relaunch();
+        },
+      );
+    } catch (error) {
+      installing.current = false;
+      setUpdating(null);
+      notifications.show({
+        id: "upd-failure", color: "red", title: "更新未完成",
+        message: String(error), autoClose: false, withCloseButton: true,
       });
-      // Windows 更新器交给安装程序后退出。macOS 在替换应用包后由当前进程重启。
-      if (env?.platform !== "windows") await relaunch();
-    } catch (e) {
-      notifications.update({ id, loading: false, color: "red", title: "更新失败", message: "下载或安装失败：" + String(e), autoClose: 6000, withCloseButton: true });
+      await update.close().catch(() => {});
     }
   };
 
@@ -380,6 +398,7 @@ export default function App({
       {/* Windows 自绘标题栏占 grid 第一行；macOS 以无按钮拖拽区承接透明原生标题栏，
           让窗口最顶部也能跟随主题。平台差异见 components/titleBarLayout。 */}
       <TitleBar platform={env?.platform} />
+      {updating && <UpdateProgress {...updating} />}
 
       <aside className="app-sidebar">
         <div className="brand-block">

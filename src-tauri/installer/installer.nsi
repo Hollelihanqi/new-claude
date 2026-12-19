@@ -735,7 +735,17 @@ Section Install
   ${EndIf}
 SectionEnd
 
-; Passive updates also end here. Do not start developer tools from setup.
+; Only legacy Tauri updates send both /UPDATE and /R. Never forward arguments.
+Function .onInstSuccess
+  ${If} $UpdateMode = 1
+  ${AndIf} $OldMainBinaryName != ""
+    ClearErrors
+    ${GetOptions} $CMDLINE "/R" $R0
+    ${IfNot} ${Errors}
+      Exec '"$WINDIR\explorer.exe" "$INSTDIR\${MAINBINARYNAME}.exe"'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 Function un.onInit
   !insertmacro SetContext
