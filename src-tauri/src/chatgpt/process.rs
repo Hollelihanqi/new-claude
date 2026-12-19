@@ -302,24 +302,26 @@ fn owned_at<'a>(all: &'a [Live], dir: &Path, windows: bool) -> Vec<&'a Live> {
     all.iter().filter(|p| ids.contains(&p.pid)).collect()
 }
 
+fn desktop_process(p: &Live, exe: &Path) -> bool {
+    path_eq(&p.exe, exe, cfg!(windows))
+        && !p
+            .args
+            .iter()
+            .any(|a| a == "--open-skydive" || a.to_string_lossy().starts_with("--type="))
+}
+
 pub fn main_process<'a>(all: &'a [Live], dir: &Path, exe: &Path) -> Option<&'a Live> {
-    owned(all, dir).into_iter().find(|p| {
-        path_eq(&p.exe, exe, cfg!(windows))
-            && !p
-                .args
-                .iter()
-                .any(|a| a.to_string_lossy().starts_with("--type="))
-    })
+    owned(all, dir)
+        .into_iter()
+        .find(|p| desktop_process(p, exe))
 }
 
 fn primary_process<'a>(all: &'a [Live], exe: &Path) -> Option<&'a Live> {
     all.iter().find(|p| {
-        path_eq(&p.exe, exe, cfg!(windows))
+        desktop_process(p, exe)
             && !p.args.iter().any(|a| {
                 let arg = a.to_string_lossy();
-                arg.starts_with("--type=")
-                    || arg == "--user-data-dir"
-                    || arg.starts_with("--user-data-dir=")
+                arg == "--user-data-dir" || arg.starts_with("--user-data-dir=")
             })
             && launcher::verify_identity(p).is_ok()
     })
@@ -637,18 +639,25 @@ fn profile_command(exe: &Path, dir: &Path, thread_id: Option<&str>) -> Result<Co
     launcher::command(command, false)
 }
 
+fn watch_exit(
+    mut child: std::process::Child,
+) -> std::sync::mpsc::Receiver<std::io::Result<std::process::ExitStatus>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    rx
+}
+
 fn request_reopen(command: &mut Command, live: &Live) -> Result<(), String> {
     same_process(live)?;
-    let mut child = quiet(command)
+    let child = quiet(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("无法请求重新打开实例窗口：{e}"))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
+    let rx = watch_exit(child);
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut accepted = false;
     while Instant::now() < deadline {
@@ -720,38 +729,35 @@ fn launch_at(
         Path::new(&app.executable),
         cfg!(windows),
     );
-    let mut child = command
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("启动失败：{e}"))?;
     let pid = child.id();
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    let exit = watch_exit(child);
     let activation_deadline = Instant::now() + Duration::from_secs(if direct { 8 } else { 20 });
-    // Store activation includes the package worker before ChatGPT even starts.
-    // Give a verified main process its own bounded window-startup phase instead
-    // of spending that phase's budget on package activation (observed >20s total).
+    // A verified client gets its own one-time window budget, including direct
+    // launches on macOS. Repeated snapshots must never extend the deadline.
     let mut window_deadline = None;
-    let mut deadline = activation_deadline;
-    while Instant::now() < deadline {
+    while Instant::now() < window_deadline.unwrap_or(activation_deadline) {
         let all = snapshot()?;
         if let Some(live) = main_process(&all, dir, Path::new(&app.executable)) {
             launcher::verify_identity(live)?;
             if visible_window_pids()?.contains(&live.pid) {
                 return Ok(());
             }
-            if !direct {
-                deadline = *window_deadline
-                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(20));
-            }
-        }
-        if direct && !all.iter().any(|p| p.pid == pid) {
-            return Err("客户端启动后退出；可能是版本或 Windows 安装类型不兼容。请重新选择客户端并查看兼容说明。".into());
+            window_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(20));
+        } else if direct && !all.iter().any(|p| p.pid == pid) {
+            return Err("客户端在显示独立窗口前已退出，请检查客户端版本和安装位置。".into());
+        } else if !direct && matches!(exit.try_recv(), Ok(Ok(status)) if !status.success()) {
+            return Err("Windows 未能激活 ChatGPT 应用包，请检查客户端安装和注册入口。".into());
         }
         std::thread::sleep(Duration::from_millis(150));
+    }
+    if window_deadline.is_some() {
+        return Err("已检测到独立实例进程，但尚未确认可见窗口，请刷新查看。".into());
     }
     Err("已发出启动请求，但尚未确认独立实例，请刷新查看；不会自动重复启动。".into())
 }
@@ -1169,6 +1175,34 @@ mod tests {
         assert!(!is_reporter(Path::new("ChatGPT.exe")));
     }
     #[test]
+    fn shared_executable_tools_are_neither_primary_nor_managed_desktop_windows() {
+        for path in [
+            "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+            r"C:\Programs\ChatGPT\ChatGPT.exe",
+        ] {
+            let exe = Path::new(path);
+            let dir = Path::new("profile");
+            let mut tool = Live {
+                pid: 1,
+                started: 1,
+                exe: exe.into(),
+                args: vec![path.into(), "--open-skydive".into()],
+                parent: None,
+            };
+            assert!(primary_process(std::slice::from_ref(&tool), exe).is_none());
+            tool.args
+                .push(format!("--user-data-dir={}", dir.join("desktop").display()).into());
+            assert!(main_process(std::slice::from_ref(&tool), dir, exe).is_none());
+            let mut desktop = tool.clone();
+            desktop.pid = 2;
+            desktop.args.remove(1);
+            assert_eq!(
+                main_process(&[tool, desktop], dir, exe).map(|p| p.pid),
+                Some(2)
+            );
+        }
+    }
+    #[test]
     fn primary_detection_excludes_managed_instances_and_helpers() {
         let exe = PathBuf::from("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT");
         let make = |pid, args: Vec<OsString>| Live {
@@ -1269,6 +1303,22 @@ mod tests {
         let live = main_process(&all, &dir, Path::new(&app.executable)).unwrap();
         launcher::verify_identity(live).unwrap();
         assert!(visible_window_pids().unwrap().contains(&live.pid));
+        // Electron can show a window before startup work blocks its UI thread.
+        // Let the real client settle before starting a separate diagnostic CLI.
+        std::thread::sleep(Duration::from_secs(30));
+        let check_window = || {
+            same_process(live).unwrap();
+            assert!(visible_window_pids().unwrap().contains(&live.pid));
+            let mut probe = Command::new("powershell.exe");
+            probe.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("$p=Get-Process -Id {} -ErrorAction Stop; if (!$p.MainWindowHandle -or !$p.Responding) {{exit 1}}", live.pid),
+            ]);
+            output(&mut probe).expect("client window stopped responding");
+        };
+        check_window();
         let mut client =
             super::super::rpc::Client::start(app.cli.as_deref().unwrap(), &dir).unwrap();
         let account = client
@@ -1304,7 +1354,8 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("codexsandboxoffline"));
         }
-        println!("Existing profile {id}: package identity, account, readiness, and {expected_sandbox} command passed (pid {})", live.pid);
+        check_window();
+        println!("Existing profile {id}: responsive window, package identity, account, readiness, and {expected_sandbox} command passed (pid {})", live.pid);
     }
     #[test]
     #[cfg(target_os = "macos")]

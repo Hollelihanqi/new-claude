@@ -148,7 +148,12 @@ $package=$packages[0]
 $manifest=Get-AppxPackageManifest -Package $package.PackageFullName
 $target=Normalize-Path $env:PATHMUX_PACKAGE_TARGET
 $entries=@($manifest.Package.Applications.Application | Where-Object { (Normalize-Path (Join-Path $root $_.Executable)) -eq $target })
-if ($entries.Count -ne 1) { throw 'Selected executable does not match a registered application' }
+# ChatGPT and parameterized tools such as Skydive can share one executable.
+# Preserve single-entry packages and never guess from manifest order.
+if ($entries.Count -gt 1) {
+ $entries=@($entries | Where-Object { [string]::IsNullOrWhiteSpace($_.Parameters) })
+}
+if ($entries.Count -ne 1) { throw 'Cannot identify a unique registered desktop application' }
 if ($env:PATHMUX_PACKAGE_PRIMARY -eq '1') {
  Start-Process -FilePath ('shell:AppsFolder\'+$package.PackageFamilyName+'!'+$entries[0].Id)
 } else {
@@ -482,6 +487,48 @@ mod tests {
             storage::read_json::<serde_json::Value>(&profile).unwrap(),
             serde_json::json!({"electron-windows-core-runtime-frameworks-enabled": false})
         );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn package_activation_resolves_only_a_unique_desktop_entry() {
+        // Run the actual Windows PowerShell XML adapter and both activation branches.
+        let fixture = r#"
+function Get-AppxPackage {
+ [pscustomobject]@{InstallLocation=$env:PATHMUX_PACKAGE_ROOT; PackageFullName='Fixture'; PackageFamilyName='Family'}
+}
+function Get-AppxPackageManifest {
+ [xml]('<Package xmlns:uap10="urn:fixture"><Applications>'+$env:FIXTURE_ENTRIES+'</Applications></Package>')
+}
+function Invoke-CommandInDesktopPackage { param($AppId) "profile:$AppId" }
+function Start-Process { param($FilePath) "primary:$FilePath" }
+"#;
+        let normal = r#"<Application Id="Desktop" Executable="app/ChatGPT.exe"/>"#;
+        let tool = r#"<Application Id="Skydive" Executable="app/ChatGPT.exe" uap10:Parameters="--open-skydive"/>"#;
+        let other = r#"<Application Id="Other" Executable="app/other.exe"/>"#;
+        let duplicate = r#"<Application Id="Second" Executable="app/ChatGPT.exe"/>"#;
+        let run = |entries: &str, primary: bool| {
+            let mut command =
+                package_worker_command(&encoded_script(&format!("{fixture}{ACTIVATE}"))).unwrap();
+            command
+                .env("PATHMUX_PACKAGE_ROOT", r"C:\Fixture")
+                .env("PATHMUX_PACKAGE_TARGET", r"\\?\C:\Fixture\app\ChatGPT.exe")
+                .env("PATHMUX_PACKAGE_PRIMARY", if primary { "1" } else { "0" })
+                .env("FIXTURE_ENTRIES", entries);
+            process::output(&mut command)
+        };
+        assert_eq!(run(normal, false).unwrap().trim(), "profile:Desktop");
+        assert_eq!(
+            run(&format!("{tool}{other}{normal}"), false)
+                .unwrap()
+                .trim(),
+            "profile:Desktop"
+        );
+        assert_eq!(
+            run(&format!("{normal}{tool}"), true).unwrap().trim(),
+            r"primary:shell:AppsFolder\Family!Desktop"
+        );
+        assert!(run(&format!("{normal}{duplicate}"), false).is_err());
+        assert!(run(other, true).is_err());
     }
     #[cfg(windows)]
     #[test]
